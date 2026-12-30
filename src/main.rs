@@ -1,0 +1,53 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod bookmarks;
+mod engine;
+mod navigation;
+mod ui;
+
+use std::{env, fs, path::PathBuf};
+
+use eframe::egui::{self, ColorImage, IconData, TextureOptions};
+
+fn main() -> eframe::Result {
+    let img = image::load_from_memory(include_bytes!("../resources/icon.png"))
+        .expect("Invalid Janua icon")
+        .thumbnail(128, 128)
+        .into_rgba8();
+    let icon = IconData {
+        width: img.width(),
+        height: img.height(),
+        rgba: img.into_raw(),
+    };
+    let logo =
+        ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
+            .with_inner_size([1210., 840.])
+            .with_min_inner_size([480., 320.]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Janua",
+        options,
+        Box::new(move |cc| {
+            let profile = match env::var_os("JANUA_PROFILE") {
+                Some(path) => std::path::absolute(PathBuf::from(path))?,
+                None => dirs::data_local_dir()
+                    .ok_or("No local data directory")?
+                    .join("Janua"),
+            };
+            fs::create_dir_all(&profile)?;
+
+            let ctx = &cc.egui_ctx;
+            ctx.set_visuals(egui::Visuals::light());
+            ctx.options_mut(|options| options.zoom_with_keyboard = false);
+            let icon = ctx.load_texture("janua", logo, TextureOptions::LINEAR);
+            let app = ui::Browser::new(ctx, profile, icon, env::args().nth(1));
+
+            Ok(Box::new(app))
+        }),
+    )
+}
