@@ -8,10 +8,12 @@ use winresource::WindowsResource;
 
 fn main() -> io::Result<()> {
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo:rerun-if-changed=resources/icon.ico");
         WindowsResource::new()
             // This path can be absolute, or relative to your crate root.
             .set_icon("resources/icon.ico")
             .compile()?;
     }
+
     Ok(())
 }

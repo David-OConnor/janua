@@ -1,0 +1,231 @@
+use eframe::egui::{
+    self, Align, Button, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior, Rect, ScrollArea,
+    Sense, Ui, ViewportCommand, pos2, vec2,
+};
+
+use super::Browser;
+use crate::{bookmarks::Item, engine::Action};
+
+const MENU_CENTER_X: f32 = 23.;
+const MENU_SIZE: egui::Vec2 = vec2(32., 30.);
+pub(super) const MENU_RIGHT: f32 = MENU_CENTER_X + MENU_SIZE.x / 2.;
+
+pub(super) fn menu_style(style: &mut egui::Style) {
+    egui::menu::menu_style(style);
+    style.spacing.button_padding = vec2(9., 4.);
+    style.spacing.interact_size.y = 26.;
+    style.spacing.item_spacing.y = 1.;
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(22, 100, 195);
+    style.visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
+}
+
+pub(super) fn folder_menu(ui: &mut Ui, items: &[Item], open: &mut Option<(String, bool)>) {
+    ui.set_width(258.);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    if items.is_empty() {
+        ui.weak("Empty folder");
+        return;
+    }
+
+    let height = ui.spacing().interact_size.y;
+    ScrollArea::vertical()
+        .max_height((ui.ctx().content_rect().height() - 202.).clamp(94., 510.))
+        .show_rows(ui, height, items.len(), |ui, rows| {
+            for item in &items[rows] {
+                match item {
+                    Item::Link(link) => {
+                        let icon = link
+                            .icon
+                            .as_ref()
+                            .and_then(|icon| icon.texture(ui.ctx()))
+                            .map(|texture| egui::Image::new((texture.id(), vec2(16., 16.))));
+                        let hit = ui
+                            .add(
+                                Button::opt_image_and_text(icon, Some(link.title.as_str().into()))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&link.url);
+                        if hit.clicked() || hit.middle_clicked() {
+                            *open = Some((
+                                link.url.clone(),
+                                hit.middle_clicked() || ui.input(|i| i.modifiers.command),
+                            ));
+                            ui.close();
+                        }
+                    }
+                    Item::Folder { title, children } => {
+                        ui.menu_button(title, |ui| {
+                            folder_menu(ui, children, open);
+                        })
+                        .response
+                        .on_hover_text(title);
+                    }
+                    Item::Separator => {
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), height),
+                            Sense::hover(),
+                        );
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.center().y,
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                        );
+                    }
+                }
+            }
+        });
+}
+
+impl Browser {
+    pub(super) fn app_menu(&mut self, ui: &mut Ui, area: Rect) {
+        let center = pos2(area.left() + MENU_CENTER_X, area.center().y);
+        let rect = Rect::from_center_size(center, MENU_SIZE);
+        let hit = ui
+            .interact(rect, ui.scope_id().with("app_menu"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Janua menu");
+        let menu = Popup::menu(&hit)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .style(menu_style)
+            .gap(4.);
+
+        if hit.hovered() || menu.is_open() {
+            ui.painter()
+                .rect_filled(rect, 6, Color32::from_white_alpha(35));
+        }
+        ui.painter().image(
+            self.icon.id(),
+            Rect::from_center_size(center, vec2(23., 23.)),
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
+
+        menu.show(|ui| {
+            ui.set_width(258.);
+            if ui
+                .add(Button::new("New tab").shortcut_text("Ctrl+T"))
+                .clicked()
+            {
+                self.new_tab();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    !self.closed.is_empty(),
+                    Button::new("Reopen closed tab").shortcut_text("Ctrl+Shift+T"),
+                )
+                .clicked()
+            {
+                self.reopen(ui.ctx());
+                ui.close();
+            }
+
+            let pinned = self.active < self.pinned;
+            if ui
+                .button(if pinned { "Unpin tab" } else { "Pin tab" })
+                .clicked()
+            {
+                self.toggle_pin(self.active);
+                ui.close();
+            }
+            if ui
+                .add_enabled(!pinned, Button::new("Close tab").shortcut_text("Ctrl+W"))
+                .clicked()
+            {
+                self.close(self.active);
+                ui.close();
+            }
+
+            ui.separator();
+            ui.menu_button("Bookmarks", |ui| self.bookmarks_menu(ui));
+            if ui.button("Passwords").clicked() {
+                self.open_passwords();
+                ui.close();
+            }
+            ui.separator();
+            ui.add_enabled_ui(self.tabs[self.active].view.is_some(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(9.);
+                    ui.label("Zoom");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (label, hint, action) in [
+                            ("+", "Zoom in  ·  Ctrl++", Action::ZoomIn),
+                            ("Reset", "Reset zoom  ·  Ctrl+0", Action::ResetZoom),
+                            ("−", "Zoom out  ·  Ctrl+−", Action::ZoomOut),
+                        ] {
+                            if ui.button(label).on_hover_text(hint).clicked() {
+                                self.act(ui.ctx(), action);
+                            }
+                        }
+                    });
+                });
+            });
+            ui.separator();
+            if ui
+                .add(Button::new("Settings").shortcut_text("Ctrl+,"))
+                .clicked()
+            {
+                self.open_settings();
+                ui.close();
+            }
+            if ui.button("Quit").clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
+    }
+
+    fn bookmarks_menu(&mut self, ui: &mut Ui) {
+        ui.set_width(258.);
+        let url = &self.tabs[self.active].url;
+        let label = if self.bookmarks.data.find(url).is_some() {
+            "Remove bookmark"
+        } else {
+            "Bookmark this page"
+        };
+
+        if ui
+            .add_enabled(
+                !url.is_empty() && !self.tabs[self.active].is_settings(),
+                Button::new(label).shortcut_text("Ctrl+D"),
+            )
+            .clicked()
+        {
+            self.bookmark();
+            ui.close();
+        }
+        if ui
+            .add(Button::new("Manage bookmarks…").shortcut_text("Ctrl+Shift+O"))
+            .clicked()
+        {
+            self.bookmark_ui.manage = true;
+            ui.close();
+        }
+        ui.separator();
+
+        let label = if self.preferences.data.hide_bookmarks_bar {
+            "Show bookmarks bar"
+        } else {
+            "Hide bookmarks bar"
+        };
+        if ui
+            .add(Button::new(label).shortcut_text("Ctrl+Shift+B"))
+            .clicked()
+        {
+            self.toggle_bookmark_bar();
+            ui.close();
+        }
+
+        let mut open = None;
+        ui.menu_button("Bookmarks bar", |ui| {
+            folder_menu(ui, &self.bookmarks.data.bar, &mut open);
+        });
+        if !self.bookmarks.data.menu.is_empty() {
+            ui.separator();
+            folder_menu(ui, &self.bookmarks.data.menu, &mut open);
+        }
+
+        if let Some((url, new_tab)) = open {
+            self.open_bookmark(ui.ctx(), &url, new_tab);
+        }
+    }
+}

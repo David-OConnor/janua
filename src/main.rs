@@ -2,7 +2,10 @@
 
 mod bookmarks;
 mod engine;
+mod favicon;
 mod navigation;
+mod passwords;
+mod profile;
 mod ui;
 
 use std::{env, fs, path::PathBuf};
@@ -24,6 +27,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
+            .with_decorations(false)
             .with_inner_size([1210., 840.])
             .with_min_inner_size([480., 320.]),
         ..Default::default()

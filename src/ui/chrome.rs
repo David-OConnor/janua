@@ -1,6 +1,8 @@
+use std::ops::Range;
+
 use eframe::egui::{
-    self, Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Rect, ScrollArea, Sense,
-    StrokeKind, TextEdit, Ui, UiBuilder, pos2,
+    self, Align, Align2, Color32, DragAndDrop, FontId, Key, Layout, PointerButton, Rect,
+    ScrollArea, Sense, StrokeKind, TextEdit, Ui, UiBuilder, pos2,
     scroll_area::ScrollBarVisibility,
     text::{CCursor, CCursorRange},
     vec2,
@@ -9,19 +11,47 @@ use eframe::egui::{
 use super::{
     Browser,
     icons::{self, Icon},
+    window,
 };
-use crate::{
-    engine::{Action, Input},
-    navigation::destination,
-};
+use crate::engine::{Action, Input};
 
 const NAVY: Color32 = Color32::from_rgb(17, 39, 71);
-const INK: Color32 = Color32::from_rgb(35, 56, 85);
-const MUTED: Color32 = Color32::from_rgb(94, 113, 139);
+pub(super) const INK: Color32 = Color32::from_rgb(35, 56, 85);
+pub(super) const MUTED: Color32 = Color32::from_rgb(94, 113, 139);
 const BAR: Color32 = Color32::from_rgb(238, 243, 249);
-const LINE: Color32 = Color32::from_rgb(206, 217, 231);
+pub(super) const LINE: Color32 = Color32::from_rgb(206, 217, 231);
 const BLUE: Color32 = Color32::from_rgb(52, 119, 191);
 const GOLD: Color32 = Color32::from_rgb(255, 190, 76);
+const TAB_SPACING: f32 = 4.;
+const PINNED_WIDTH: f32 = 38.;
+const CLOSE_WIDTH: f32 = 29.;
+
+struct TabGrab {
+    offset: f32,
+}
+
+#[derive(Clone, Copy)]
+struct TabDrag {
+    from: usize,
+    to: usize,
+    left: f32,
+    released: bool,
+}
+
+impl TabDrag {
+    // Preview the order without moving tabs until release.
+    fn slot(self, i: usize) -> usize {
+        if i == self.from {
+            self.to
+        } else if self.from < i && i <= self.to {
+            i - 1
+        } else if self.to <= i && i < self.from {
+            i + 1
+        } else {
+            i
+        }
+    }
+}
 
 fn strip(ui: &mut Ui, name: &str, rect: Rect, draw: impl FnOnce(&mut Ui)) {
     let mut row = ui.new_child(
@@ -35,17 +65,40 @@ fn strip(ui: &mut Ui, name: &str, rect: Rect, draw: impl FnOnce(&mut Ui)) {
     ScrollArea::horizontal()
         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
+        .animated(ui.ctx().dragged_id().is_none())
         .show(&mut row, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().item_spacing.x = TAB_SPACING;
                 draw(ui);
             });
         });
 }
 
-fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
-    let mut job =
-        egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(13.), color);
+fn scroll_while_dragging(ui: &Ui, x: f32, row: Rect) {
+    let clip = ui.clip_rect();
+    let edge = 24.;
+    let direction = if x < clip.left() + edge && row.left() < clip.left() {
+        1.
+    } else if x > clip.right() - edge && row.right() > clip.right() {
+        -1.
+    } else {
+        return;
+    };
+
+    let dt = ui.input(|i| i.stable_dt.min(0.05));
+    ui.scroll_with_delta(vec2(direction * 550. * dt, 0.));
+}
+
+pub(super) fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
+    caption_at_size(ui, rect, text, color, 13.);
+}
+
+pub(super) fn caption_at_size(ui: &Ui, rect: Rect, text: &str, color: Color32, size: f32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.to_owned(),
+        FontId::proportional(size),
+        color,
+    );
     job.wrap.max_width = rect.width().max(1.);
     job.wrap.max_rows = 1;
     let galley = ui.painter().layout_job(job);
@@ -57,26 +110,40 @@ fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
 }
 
 impl Browser {
-    pub(super) fn chrome(&mut self, ui: &mut Ui) {
+    pub(super) fn chrome(&mut self, ui: &mut Ui) -> Rect {
         let area = ui.max_rect();
         let row = |y: f32, height: f32| {
             Rect::from_min_size(area.min + vec2(0., y), vec2(area.width(), height))
         };
-        let tabs = row(0., 38.);
-        let controls = row(38., 46.);
-        let bar = row(84., 30.);
+        let tabs = row(0., window::HEIGHT);
+        let controls = row(tabs.height(), 46.);
+        let bar = row(
+            tabs.height() + controls.height(),
+            if self.preferences.data.hide_bookmarks_bar {
+                0.
+            } else {
+                30.
+            },
+        );
         ui.painter().rect_filled(tabs, 0, NAVY);
         ui.painter().rect_filled(controls.union(bar), 0, BAR);
         ui.painter()
             .hline(bar.x_range(), bar.bottom() - 0.5, (1., LINE));
 
-        self.tab_strip(ui, tabs);
+        self.app_menu(ui, tabs);
+        let strip = tabs
+            .with_min_x(tabs.left() + window::TAB_GAP.end)
+            .with_max_x(tabs.right() - window::RESERVED_WIDTH);
+        let end = self.tab_strip(ui, strip);
+
         self.controls(ui, controls);
         self.reveal_tab = false;
-        self.bookmark_strip(ui, bar);
-        self.editor(ui);
 
-        let mut height = 114.;
+        if bar.height() > 0. {
+            self.bookmark_strip(ui, bar);
+        }
+
+        let mut height = tabs.height() + controls.height() + bar.height();
         if let Some(message) = self.error.as_deref() {
             let warning = row(height, 34.);
             ui.painter()
@@ -102,22 +169,115 @@ impl Browser {
             height += warning.height();
         }
         ui.allocate_space(vec2(area.width(), height));
+
+        tabs.with_min_x(end)
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui, area: Rect) {
-        let width = ((area.width() - 54.) / self.tabs.len() as f32 - 4.).clamp(112., 216.);
-        let right = (10. + (width + 4.) * self.tabs.len() as f32).min(area.right() - 40.);
-        let strip_rect = Rect::from_min_max(area.min + vec2(8., 5.), pos2(right, area.bottom()));
+    fn tab_drag(&self, ui: &Ui, range: &Range<usize>, row: Rect, width: f32) -> Option<TabDrag> {
+        let ctx = ui.ctx();
+        let id = ctx.dragged_id().or_else(|| ctx.drag_stopped_id())?;
+        let from = range
+            .clone()
+            .find(|&i| ui.scope_id().with(self.tabs[i].id) == id)?;
+        let hit = ctx.read_response(id)?;
+        let released = hit.drag_stopped_by(PointerButton::Primary);
+        if !released && !hit.dragged_by(PointerButton::Primary) {
+            return None;
+        }
+
+        let pointer = hit.interact_pointer_pos()?;
+        let offset = if let Some(grab) = DragAndDrop::payload::<TabGrab>(ctx) {
+            grab.offset
+        } else {
+            let origin = ui.input(|i| i.pointer.press_origin())?;
+            let over_close = from >= self.pinned && origin.x >= hit.rect.right() - CLOSE_WIDTH;
+            if over_close || (pointer.x - origin.x).abs() < 4. {
+                return None;
+            }
+
+            let offset = origin.x - hit.rect.left();
+            DragAndDrop::set_payload(ctx, TabGrab { offset });
+
+            offset
+        };
+
+        if !released {
+            scroll_while_dragging(ui, pointer.x, row);
+        }
+
+        let visible = row.intersect(ui.clip_rect());
+        let left = (pointer.x - offset).clamp(
+            visible.left(),
+            (visible.right() - width).max(visible.left()),
+        );
+        let stride = width + TAB_SPACING;
+        let slot = ((left - row.left()) / stride).round() as usize;
+        let to = range.start + slot.min(range.len() - 1);
+
+        Some(TabDrag {
+            from,
+            to,
+            left,
+            released,
+        })
+    }
+
+    fn tab_strip(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        let state = (area.width(), self.tabs[self.active].id);
+        let reveal = self.reveal_tab || self.tab_strip_state != state;
+        self.tab_strip_state = state;
+
+        let count = self.tabs.len() - self.pinned;
+        let space = area.width() - 42.;
+        let pinned_width = (self.pinned as f32 * (PINNED_WIDTH + TAB_SPACING)).min(if count > 0 {
+            space * 0.5
+        } else {
+            space
+        });
+        let width = ((space - pinned_width) / count.max(1) as f32 - TAB_SPACING).clamp(112., 216.);
+        let strip_rect = area.with_min_y(area.top() + 5.);
+        let split = strip_rect.left() + pinned_width;
+        let right = (split + (width + TAB_SPACING) * count as f32).min(area.right() - 40.);
         let mut select = None;
         let mut close = None;
+        let mut pin = None;
+        let mut reorder = None;
 
-        strip(ui, "tabs", strip_rect, |ui| {
-            for (i, tab) in self.tabs.iter().enumerate() {
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 33.), Sense::hover());
-                let hit = ui.interact(rect, ui.scope_id().with(tab.id), Sense::click());
-                let active = i == self.active;
+        let mut draw_tabs = |ui: &mut Ui, range: Range<usize>, width: f32| {
+            let stride = width + TAB_SPACING;
+            let size = vec2(stride * range.len() as f32 - TAB_SPACING, 33.);
+            let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+            let drag = self.tab_drag(ui, &range, row, width);
+            reorder = drag.or(reorder);
+
+            let source = drag.map(|d| d.from);
+            let moving = drag.filter(|d| !d.released);
+            let duration = if moving.is_some() { 0.1 } else { 0. };
+
+            // Paint the moving tab last so it passes over its neighbors.
+            let start = range.start;
+            for i in range.filter(|&i| Some(i) != source).chain(source) {
+                let tab = &self.tabs[i];
+                let pinned = i < self.pinned;
+                let slot = drag.map_or(i, |d| d.slot(i)) - start;
+                let animation = ui.scope_id().with(("slot", i));
+                let position = ui
+                    .ctx()
+                    .animate_value_with_time(animation, slot as f32, duration);
+                let left = match moving {
+                    Some(d) if i == d.from => d.left,
+                    _ => row.left() + position * stride,
+                };
+                let rect = Rect::from_min_size(pos2(left, row.top()), vec2(width, row.height()));
+                let hit = ui.interact(rect, ui.scope_id().with(tab.id), Sense::click_and_drag());
+
+                let active = source.unwrap_or(self.active) == i;
                 let close_at = rect.right_center() - vec2(15., 0.);
-                let over_close = hit.hover_pos().is_some_and(|p| p.x >= rect.right() - 29.);
+                let over_close = !pinned
+                    && drag.is_none()
+                    && hit
+                        .hover_pos()
+                        .is_some_and(|p| p.x >= rect.right() - CLOSE_WIDTH);
                 let color = if active { INK } else { BAR };
                 let p = ui.painter();
                 let fill = if active {
@@ -138,7 +298,11 @@ impl Browser {
                     fill,
                 );
 
-                let marker = rect.left_center() + vec2(15., 0.);
+                let marker = if pinned {
+                    rect.center()
+                } else {
+                    rect.left_center() + vec2(15., 0.)
+                };
                 if tab.loading {
                     egui::Spinner::new()
                         .size(13.)
@@ -147,7 +311,8 @@ impl Browser {
                 } else if let Some(icon) = tab
                     .favicon
                     .as_ref()
-                    .or_else(|| tab.url.is_empty().then_some(&self.icon))
+                    .and_then(|icon| icon.texture(ui.ctx()))
+                    .or_else(|| (tab.url.is_empty() || tab.is_settings()).then_some(&self.icon))
                 {
                     p.image(
                         icon.id(),
@@ -165,26 +330,69 @@ impl Browser {
                     );
                 }
 
-                caption(ui, rect.shrink2(vec2(29., 0.)), tab.label(), color);
-                if over_close {
-                    p.circle_filled(close_at, 10., Color32::from_black_alpha(32));
+                if !pinned {
+                    caption(ui, rect.shrink2(vec2(29., 0.)), tab.label(), color);
+                    if over_close {
+                        p.circle_filled(close_at, 10., Color32::from_black_alpha(32));
+                    }
+                    icons::draw(p, close_at, Icon::Close, color, 0.77);
                 }
-                icons::draw(p, close_at, Icon::Close, color, 0.77);
+
+                hit.context_menu(|ui| {
+                    if ui
+                        .button(if pinned { "Unpin tab" } else { "Pin tab" })
+                        .clicked()
+                    {
+                        pin = Some(i);
+                        ui.close();
+                    }
+                    if ui.button("Close tab").clicked() {
+                        close = Some(i);
+                        ui.close();
+                    }
+                });
 
                 if hit.middle_clicked() || hit.clicked() && over_close {
                     close = Some(i);
                 } else if hit.clicked() {
                     select = Some(i);
                 }
-                if active && self.reveal_tab {
+                if active && moving.is_none() && (reveal || hit.drag_stopped()) {
                     hit.scroll_to_me(None);
                 }
-                hit.on_hover_text(tab.label());
+                if drag.is_none() {
+                    hit.on_hover_text(tab.label());
+                }
             }
-        });
+        };
+
+        if self.pinned > 0 {
+            strip(ui, "pinned", strip_rect.with_max_x(split), |ui| {
+                draw_tabs(ui, 0..self.pinned, PINNED_WIDTH);
+            });
+        }
+        if count > 0 {
+            strip(
+                ui,
+                "tabs",
+                strip_rect.with_min_x(split).with_max_x(right),
+                |ui| {
+                    draw_tabs(ui, self.pinned..self.tabs.len(), width);
+                },
+            );
+        }
 
         if let Some(i) = close {
             self.close(i);
+        } else if let Some(i) = pin {
+            self.toggle_pin(i);
+        } else if let Some(drag) = reorder {
+            if drag.from != self.active {
+                self.select(drag.from);
+            }
+            if drag.released && drag.from != drag.to {
+                self.move_tab(drag.from, drag.to);
+            }
         } else if let Some(i) = select {
             self.select(i);
         }
@@ -197,8 +405,10 @@ impl Browser {
         }
         icons::draw(ui.painter(), add.center(), Icon::Plus, BAR, 1.);
         if hit.on_hover_text("New tab  ·  Ctrl+T").clicked() {
-            self.new_tab(true);
+            self.new_tab();
         }
+
+        add.right()
     }
 
     fn controls(&mut self, ui: &mut Ui, area: Rect) {
@@ -221,7 +431,13 @@ impl Browser {
                 Action::Forward,
                 tab.forward,
             ),
-            (90., reload.0, reload.1, reload.2, !tab.url.is_empty()),
+            (
+                90.,
+                reload.0,
+                reload.1,
+                reload.2,
+                !tab.url.is_empty() && !tab.is_settings(),
+            ),
         ] {
             if icons::button(ui, at(x), icon, hint, enabled).clicked() {
                 self.act(&ctx, action);
@@ -266,7 +482,11 @@ impl Browser {
         let mut edit = TextEdit::singleline(&mut self.address)
             .id(id)
             .frame(egui::Frame::NONE)
-            .hint_text("Search or enter an address")
+            .hint_text(if self.preferences.data.search.engine.is_some() {
+                "Search or enter an address"
+            } else {
+                "Enter an address"
+            })
             .text_color(INK)
             .font(FontId::proportional(15.))
             .desired_width(text_rect.width())
@@ -291,7 +511,7 @@ impl Browser {
         }
 
         let tab = &self.tabs[self.active];
-        let saved = self.bookmarks.find(&tab.url).is_some();
+        let saved = self.bookmarks.data.find(&tab.url).is_some();
         let label = if saved {
             "Remove bookmark  ·  Ctrl+D"
         } else {
@@ -302,121 +522,11 @@ impl Browser {
             at(field.right() - 18.),
             Icon::Star(saved),
             label,
-            !tab.url.is_empty(),
+            !tab.url.is_empty() && !tab.is_settings(),
         )
         .clicked()
         {
             self.bookmark();
-        }
-    }
-
-    fn bookmark_strip(&mut self, ui: &mut Ui, rect: Rect) {
-        if self.bookmarks.items.is_empty() {
-            ui.painter().text(
-                rect.left_center() + vec2(14., -2.),
-                Align2::LEFT_CENTER,
-                "Press Ctrl+D to add a bookmark",
-                FontId::proportional(12.),
-                MUTED,
-            );
-            return;
-        }
-
-        let mut open = None;
-        let mut remove = None;
-        strip(ui, "bookmarks", rect.shrink2(vec2(9., 1.)), |ui| {
-            for (i, entry) in self.bookmarks.items.iter().enumerate() {
-                let galley = ui.painter().layout_no_wrap(
-                    entry.title.clone(),
-                    FontId::proportional(13.),
-                    INK,
-                );
-                let (r, response) = ui.allocate_exact_size(
-                    vec2(galley.size().x.min(158.) + 30., 24.),
-                    Sense::click(),
-                );
-                if response.hovered() {
-                    ui.painter().rect_filled(r, 5, LINE);
-                }
-                icons::draw(
-                    ui.painter(),
-                    r.left_center() + vec2(11., 0.),
-                    Icon::Globe,
-                    MUTED,
-                    0.67,
-                );
-                caption(
-                    ui,
-                    r.with_min_x(r.left() + 23.).with_max_x(r.right() - 6.),
-                    &entry.title,
-                    INK,
-                );
-
-                if response.clicked() || response.middle_clicked() {
-                    open = Some((
-                        entry.url.clone(),
-                        response.middle_clicked() || ui.input(|s| s.modifiers.command),
-                    ));
-                }
-
-                response.context_menu(|ui| {
-                    if ui.button("Open in new tab").clicked() {
-                        open = Some((entry.url.clone(), true));
-                        ui.close();
-                    }
-                    if ui.button("Edit bookmark").clicked() {
-                        self.edit = Some((i, entry.clone()));
-                        ui.close();
-                    }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(i);
-                        ui.close();
-                    }
-                });
-                response
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text(&entry.url);
-            }
-        });
-
-        if let Some(i) = remove {
-            self.change_bookmark(Some(i), None);
-        }
-        if let Some((url, new_tab)) = open {
-            if new_tab {
-                self.new_tab(true);
-            }
-            self.navigate(ui.ctx(), &url);
-        }
-    }
-
-    fn editor(&mut self, ui: &mut Ui) {
-        let Some((i, mut entry)) = self.edit.take() else {
-            return;
-        };
-
-        let mut cancel = false;
-        let mut save = false;
-        let modal = egui::Modal::new(egui::Id::unique("edit_bookmark")).show(ui.ctx(), |ui| {
-            ui.spacing_mut().item_spacing.y = 6.;
-            ui.heading("Edit bookmark");
-            ui.label("Name");
-            ui.add(TextEdit::singleline(&mut entry.title).desired_width(340.));
-            ui.label("Address");
-            ui.add(TextEdit::singleline(&mut entry.url).desired_width(340.));
-            let valid = !entry.title.trim().is_empty() && destination(&entry.url).is_ok();
-            ui.horizontal(|ui| {
-                save = ui.add_enabled(valid, egui::Button::new("Save")).clicked()
-                    || (valid && ui.input(|input| input.key_pressed(Key::Enter)));
-                cancel |= ui.button("Cancel").clicked();
-            });
-        });
-
-        if save && let Ok(url) = destination(&entry.url) {
-            entry.url = url;
-            self.change_bookmark(Some(i), Some(entry));
-        } else if !cancel && !modal.should_close() {
-            self.edit = Some((i, entry));
         }
     }
 
@@ -440,6 +550,11 @@ impl Browser {
             self.shown = view;
         }
 
+        if tab.is_local_settings() {
+            self.settings_page(ui);
+            return;
+        }
+
         if tab.crashed {
             p.text(
                 rect.center(),
@@ -451,6 +566,7 @@ impl Browser {
             return;
         }
 
+        let blocked = self.blocked(ctx);
         let (Some(view), Some(engine)) = (view, &mut self.engine) else {
             if !tab.loading {
                 p.rect_filled(rect, 0, Color32::from_rgb(249, 251, 254));
@@ -480,7 +596,6 @@ impl Browser {
             self.viewport = (size, scale);
         }
 
-        let blocked = self.edit.is_some() || egui::Popup::is_any_open(ctx);
         let keyboard = !blocked
             && !ctx.memory(|m| m.has_focus(Self::address_id()))
             && ctx.input(|i| i.focused);
@@ -496,6 +611,11 @@ impl Browser {
                 Color32::WHITE,
             );
         }
+
+        if DragAndDrop::has_payload_of_type::<TabGrab>(ctx) {
+            return;
+        }
+
         if !blocked && forward {
             ctx.input(|i| {
                 self.input.forward(
@@ -509,7 +629,11 @@ impl Browser {
             });
         }
         if !blocked && ctx.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
-            ctx.set_cursor_icon(tab.cursor);
+            ctx.output_mut(|output| {
+                if output.cursor_icon == egui::CursorIcon::Default {
+                    output.cursor_icon = tab.cursor;
+                }
+            });
             if !tab.hover.is_empty() {
                 let hover = Rect::from_min_size(
                     rect.left_bottom() - vec2(0., 24.),

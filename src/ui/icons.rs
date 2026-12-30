@@ -1,7 +1,8 @@
 use std::f32::consts::{PI, TAU};
 
 use eframe::egui::{
-    Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, vec2,
+    Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -10,9 +11,20 @@ pub(super) enum Icon {
     Forward,
     Reload,
     Close,
+    Minimize,
+    Maximize,
+    Restore,
     Plus,
+    Up,
+    Down,
+    Overflow,
     Star(bool),
     Globe,
+    Folder,
+    Memory,
+    Shield,
+    Key,
+    Eye(bool),
     Search,
 }
 
@@ -36,9 +48,43 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
             line([at(-6., 0.), at(6., 0.)]);
             line([at(0., -6.), at(0., 6.)]);
         }
+        Icon::Up | Icon::Down => {
+            let d = if matches!(icon, Icon::Up) { 1. } else { -1. };
+            p.add(Shape::line(
+                vec![at(-5., 2.5 * d), at(0., -2.5 * d), at(5., 2.5 * d)],
+                stroke,
+            ));
+        }
+        Icon::Overflow => {
+            for x in [-5.5, 0.5] {
+                p.add(Shape::line(
+                    vec![at(x, -5.), at(x + 5., 0.), at(x, 5.)],
+                    stroke,
+                ));
+            }
+        }
         Icon::Close => {
             line([at(-5., -5.), at(5., 5.)]);
             line([at(5., -5.), at(-5., 5.)]);
+        }
+        Icon::Minimize => line([at(-6., 0.), at(6., 0.)]),
+        Icon::Maximize => {
+            let rect = Rect::from_two_pos(at(-6., -6.), at(6., 6.));
+            p.rect_stroke(rect, 1., stroke, StrokeKind::Middle);
+        }
+        Icon::Restore => {
+            let rect = Rect::from_two_pos(at(-6., -3.), at(3., 6.));
+            p.rect_stroke(rect, 1., stroke, StrokeKind::Middle);
+            p.add(Shape::line(
+                vec![
+                    at(-3., -3.),
+                    at(-3., -6.),
+                    at(6., -6.),
+                    at(6., 3.),
+                    at(3., 3.),
+                ],
+                stroke,
+            ));
         }
         Icon::Reload => {
             let points = (0..=30)
@@ -91,6 +137,78 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
                     .collect(),
                 stroke,
             ));
+        }
+        Icon::Folder => {
+            p.add(Shape::closed_line(
+                vec![
+                    at(-9., -6.),
+                    at(-2., -6.),
+                    at(0., -4.),
+                    at(9., -4.),
+                    at(9., 7.),
+                    at(-9., 7.),
+                ],
+                stroke,
+            ));
+            line([at(-9., -1.), at(9., -1.)]);
+        }
+        Icon::Memory => {
+            for size in [13., 6.] {
+                let rect = Rect::from_center_size(center, Vec2::splat(size * scale));
+                p.rect_stroke(rect, 1., stroke, StrokeKind::Middle);
+            }
+            for pin in [-3., 3.] {
+                for side in [-1., 1.] {
+                    line([at(pin, 6.5 * side), at(pin, 9. * side)]);
+                    line([at(6.5 * side, pin), at(9. * side, pin)]);
+                }
+            }
+        }
+        Icon::Shield => {
+            p.add(Shape::closed_line(
+                vec![
+                    at(0., -8.),
+                    at(7., -5.5),
+                    at(7., -1.),
+                    at(6., 3.),
+                    at(4., 5.5),
+                    at(0., 8.),
+                    at(-4., 5.5),
+                    at(-6., 3.),
+                    at(-7., -1.),
+                    at(-7., -5.5),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Key => {
+            p.circle_stroke(at(-4., -3.), 4.5 * scale, stroke);
+            line([at(-0.8, 0.2), at(7., 8.)]);
+            line([at(4., 5.), at(6.5, 2.5)]);
+            line([at(7., 8.), at(9., 6.)]);
+        }
+        Icon::Eye(hidden) => {
+            p.add(Shape::closed_line(
+                vec![
+                    at(-9., 0.),
+                    at(-6., -3.5),
+                    at(-3., -5.),
+                    at(0., -5.5),
+                    at(3., -5.),
+                    at(6., -3.5),
+                    at(9., 0.),
+                    at(6., 3.5),
+                    at(3., 5.),
+                    at(0., 5.5),
+                    at(-3., 5.),
+                    at(-6., 3.5),
+                ],
+                stroke,
+            ));
+            p.circle_stroke(center, 2.4 * scale, stroke);
+            if hidden {
+                line([at(-7., -7.), at(7., 7.)]);
+            }
         }
         Icon::Search => {
             p.circle_stroke(at(-1.5, -1.5), 5.8 * scale, stroke);

@@ -1,5 +1,6 @@
 //! Ladybird 2026.53.0 UI endpoint.
 mod input;
+mod memory;
 mod messages;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -7,6 +8,7 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+mod settings;
 mod surface;
 mod wire;
 
@@ -26,6 +28,8 @@ use surface::Surface;
 use wire::{CLIENT, Packet, Reader, SERVER, Wire, header};
 
 pub use input::Input;
+pub use memory::Discarded;
+pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
 
 const VERSION: &str = "2026.53.0";
 
@@ -42,12 +46,17 @@ pub enum Event {
     Adopt(u64),
     Activate(u64),
     Close(u64),
+    Discard(u64, u64),
+    Discarded(u64, Discarded),
+    RestoreFailed(u64),
     Title(u64, String),
     Url(u64, String),
     Loading(u64, bool),
     History(u64, bool, bool),
+    HistoryCleared(i64),
+    TimeRange(TimeRangeMenu),
     Hover(u64, String),
-    Favicon(u64, Option<egui::TextureHandle>),
+    Favicon(u64, Option<egui::ColorImage>),
     Cursor(u64, CursorIcon),
     Crash(u64, bool),
     Notice(String),
@@ -108,6 +117,10 @@ pub struct Engine {
     tx: Sender<Outgoing>,
     rx: Receiver<Result<Packet>>,
     surfaces: HashMap<u64, Surface>,
+    memory: memory::Memory,
+    settings_change: u64,
+    privacy: Option<PrivacySettings>,
+    data_dialog: Option<u64>,
 }
 
 fn connect(
@@ -218,6 +231,10 @@ impl Engine {
             tx,
             rx,
             surfaces: HashMap::new(),
+            memory: memory::Memory::default(),
+            settings_change: 0,
+            privacy: None,
+            data_dialog: None,
         }
     }
 
@@ -246,9 +263,14 @@ impl Engine {
     pub fn attach(&mut self, view: u64) {
         self.surfaces.entry(view).or_default();
         self.view(server::SET_PRESENTS_FROM_CPU_MEMORY, view, |b| b.put(true)); // CPU-accessible backing stores
+        self.report_history(view);
     }
 
     pub fn close(&mut self, view: u64) {
+        if self.data_dialog == Some(view) {
+            self.data_dialog = None;
+        }
+
         self.surfaces.remove(&view);
         self.view(server::PREPARE_FOR_IMMEDIATE_CLOSE, view, |_| {});
         self.view(server::DESTROY_VIEW, view, |_| {});
@@ -344,10 +366,21 @@ impl Engine {
 
             return Ok(Some(Event::Created { request, view }));
         }
+        if endpoint == SERVER {
+            return self.memory_reply(id, request, r, !packet.handles.is_empty());
+        }
         if endpoint != CLIENT {
             return Ok(None);
         }
         if request != 0 && id != u32::MAX {
+            if id == client::REQUEST_SELECT_DROPDOWN
+                && let Some(view) = self.data_dialog
+                && r.u64()? == view
+                && let Ok(menu) = TimeRangeMenu::read(request, view, r)
+            {
+                return Ok(Some(Event::TimeRange(menu)));
+            }
+
             // Deny unsupported prompts. Abandon any other request per LibIPC.
             let answer: Option<&[u8]> = match id {
                 client::REQUEST_BEFORE_UNLOAD => Some(&[1]), // beforeunload
@@ -412,8 +445,16 @@ impl Engine {
 
                 return Ok(None);
             }
+            client::APP_DID_CLEAR_HISTORY_SINCE => {
+                return Ok(Some(Event::HistoryCleared(r.u64()? as i64)));
+            }
             client::APP_OPEN_VIEW_IN_NEW_TAB => return Ok(Some(Event::Adopt(r.u64()?))),
             client::APP_DISPLAY_ERROR_DIALOG => return Ok(Some(Event::Notice(r.text()?))),
+            client::SETTINGS_CHANGED => {
+                self.settings_changed(r)?;
+
+                return Ok(None);
+            }
             client::REFRESH_EXTENSION_MENU..=client::COMPOSITOR_LAYERS_CHANGE => {}
             _ => return Ok(None),
         }
@@ -421,13 +462,12 @@ impl Engine {
         let view = r.u64()?;
         let event = match id {
             client::FAVICON_CHANGE => {
-                let image = surface::favicon(&mut r, &packet.handles).ok().flatten();
-                Event::Favicon(
-                    view,
-                    image.map(|image| {
-                        ctx.load_texture("favicon", image, egui::TextureOptions::LINEAR)
-                    }),
-                )
+                // Keep the current icon if a replacement fails to decode.
+                let Ok(image) = surface::favicon(&mut r, &packet.handles) else {
+                    return Ok(None);
+                };
+
+                Event::Favicon(view, image)
             }
             client::OPEN_NEW_VIEW => Event::Adopt(r.u64()?),
             client::INSTALL_BACKING_STORES | client::ADD_BACKING_STORES => {
@@ -494,11 +534,7 @@ impl Engine {
             }
             client::ACTIVATE_TAB | client::ACTIVATE_TAB_AND_WINDOW => Event::Activate(view),
             client::CLOSE => Event::Close(view),
-            client::DISCARD => {
-                self.view(server::DECLINE_DISCARD, view, |bytes| bytes.extend(r.0));
-
-                return Ok(None);
-            }
+            client::DISCARD => Event::Discard(view, r.u64()?),
             client::LINK_HOVER => Event::Hover(view, r.text()?),
             client::LINK_UNHOVER => Event::Hover(view, String::new()),
             client::TITLE_CHANGE => Event::Title(view, r.utf16()?),

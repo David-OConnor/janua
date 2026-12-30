@@ -1,15 +1,29 @@
+mod bookmarks;
 mod chrome;
 mod icons;
+mod menu;
+mod passwords;
+mod settings;
+mod window;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use eframe::egui::{Context, CursorIcon, Id, Key, Modifiers, TextureHandle, Ui, ViewportCommand};
+use eframe::egui::{
+    Context, CursorIcon, Id, Key, Modifiers, Popup, TextureHandle, Ui, ViewportCommand,
+};
 
 use crate::{
-    bookmarks::{Bookmark, Bookmarks},
-    engine::{Action, Engine, Event, Input},
-    navigation::destination,
+    bookmarks::Bookmarks,
+    engine::{Action, CLEAR_DATA, Discarded, Engine, Event, Input},
+    favicon::Favicon,
+    navigation::{destination, same_site, saved_url},
+    profile::{Preferences, Session, Store},
 };
+
+const SETTINGS: &str = "about:settings";
 
 #[derive(Default)]
 struct Tab {
@@ -17,6 +31,7 @@ struct Tab {
     id: u64,
     view: Option<u64>,
     requested: bool,
+    discarded: Option<Discarded>,
     navigation: Option<String>,
     url: String,
     title: String,
@@ -25,12 +40,33 @@ struct Tab {
     forward: bool,
     crashed: bool,
     hover: String,
-    favicon: Option<TextureHandle>,
+    favicon: Option<Favicon>,
+    pending_bookmark: Option<String>,
     cursor: CursorIcon,
 }
 
 impl Tab {
+    fn is_settings(&self) -> bool {
+        self.is_local_settings() || self.url == CLEAR_DATA
+    }
+
+    fn is_local_settings(&self) -> bool {
+        self.url == SETTINGS && self.view.is_none() && !self.requested
+    }
+
+    fn saved_address(&self) -> Option<String> {
+        if self.is_settings() {
+            return Some(SETTINGS.into());
+        }
+
+        saved_url(&self.url).ok()
+    }
+
     fn label(&self) -> &str {
+        if self.is_settings() {
+            return "Settings";
+        }
+
         if !self.title.is_empty() && self.title != self.url {
             return &self.title;
         }
@@ -48,6 +84,9 @@ pub struct Browser {
     profile: PathBuf,
     engine: Option<Engine>,
     tabs: Vec<Tab>,
+    // The first `pinned` tabs stay on the left.
+    pinned: usize,
+    closed: Vec<(String, SystemTime)>,
     active: usize,
     next_id: u64,
     shown: Option<u64>,
@@ -57,8 +96,13 @@ pub struct Browser {
     address: String,
     focus_address: bool,
     reveal_tab: bool,
-    bookmarks: Bookmarks,
-    edit: Option<(usize, Bookmark)>,
+    tab_strip_state: (f32, u64),
+    tabs_changed: bool,
+    preferences: Store<Preferences>,
+    settings: settings::SettingsUi,
+    passwords: passwords::PasswordUi,
+    bookmarks: Store<Bookmarks>,
+    bookmark_ui: bookmarks::BookmarkUi,
     error: Option<String>,
     icon: TextureHandle,
     window_title: String,
@@ -66,16 +110,17 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(ctx: &Context, profile: PathBuf, icon: TextureHandle, url: Option<String>) -> Self {
-        let (bookmarks, error) = Bookmarks::open(profile.join("bookmarks.json"));
+        let (bookmarks, error) = Store::open(profile.join("bookmarks.json"));
+        let (preferences, prefs_error) = Store::open(profile.join("preferences.json"));
         let mut browser = Self {
+            passwords: passwords::PasswordUi::new(profile.join("passwords.db")),
             profile,
             engine: None,
-            tabs: vec![Tab {
-                id: 2,
-                ..Default::default()
-            }],
+            tabs: Vec::new(),
+            pinned: 0,
+            closed: Vec::new(),
             active: 0,
-            next_id: 3,
+            next_id: 2,
             shown: None,
             viewport: ([0; 2], 0.),
             focused: false,
@@ -83,15 +128,59 @@ impl Browser {
             address: String::new(),
             focus_address: true,
             reveal_tab: false,
+            tab_strip_state: (0., 0),
+            tabs_changed: false,
+            preferences,
+            settings: Default::default(),
             bookmarks,
-            edit: None,
-            error,
+            bookmark_ui: Default::default(),
+            error: error.or(prefs_error),
             icon,
             window_title: String::new(),
         };
 
+        let prefs = &browser.preferences.data;
+        let keep_spare = prefs.memory.keep_spare_web_content_process;
+        let session = prefs.session.as_ref();
+        let selected = session.map_or(0, |session| session.active);
+        let addresses: Vec<_> = prefs
+            .pinned_tabs
+            .iter()
+            .chain(session.into_iter().flat_map(|s| &s.tabs))
+            .cloned()
+            .collect();
+        browser.pinned = prefs.pinned_tabs.len();
+        for address in addresses {
+            let i = browser.add_tab(false);
+            browser.tabs[i].url = if address == SETTINGS {
+                address
+            } else {
+                saved_url(&address).unwrap_or_default()
+            };
+        }
+
         if let Some(text) = url {
+            if !text.trim().eq_ignore_ascii_case(SETTINGS)
+                && !text.trim().eq_ignore_ascii_case(CLEAR_DATA)
+            {
+                browser.add_tab(true);
+            }
+
             browser.navigate(ctx, &text);
+        } else if browser.tabs.is_empty() {
+            browser.new_tab();
+        } else {
+            browser.select(selected.min(browser.tabs.len() - 1));
+        }
+
+        if keep_spare {
+            browser.engine(ctx);
+        }
+
+        // Other session tabs load on first selection.
+        browser.wake(ctx, browser.active);
+        for i in 0..browser.pinned {
+            browser.wake(ctx, i);
         }
 
         browser
@@ -102,6 +191,7 @@ impl Browser {
     }
 
     fn select(&mut self, index: usize) {
+        self.tabs_changed |= self.active != index;
         self.active = index;
         self.tabs[index].hover.clear();
         self.tabs[index].cursor = CursorIcon::Default;
@@ -110,7 +200,16 @@ impl Browser {
         self.reveal_tab = true;
     }
 
-    fn new_tab(&mut self, activate: bool) -> usize {
+    fn new_tab(&mut self) {
+        self.save_new_tab_url();
+        let index = self.add_tab(false);
+        self.tabs[index].url = saved_url(&self.preferences.data.new_tab_url).unwrap_or_default();
+        self.select(index);
+        self.focus_address = true;
+    }
+
+    fn add_tab(&mut self, activate: bool) -> usize {
+        self.tabs_changed = true;
         let index = self.tabs.len();
         self.tabs.push(Tab {
             id: self.next_id,
@@ -126,16 +225,32 @@ impl Browser {
     }
 
     fn close(&mut self, index: usize) {
+        self.tabs_changed = true;
         let tab = self.tabs.remove(index);
-        if let (Some(engine), Some(view)) = (&mut self.engine, tab.view) {
-            engine.close(view);
-            if self.shown == Some(view) {
-                self.shown = None;
+        if tab.is_settings() {
+            self.passwords.lock();
+        }
+
+        if let Some(url) = tab.saved_address() {
+            if self.closed.len() == 20 {
+                self.closed.remove(0);
             }
+            self.closed.push((url, SystemTime::now()));
+        }
+
+        if index < self.pinned {
+            self.pinned -= 1;
+        }
+        if let (Some(engine), Some(discarded)) = (&self.engine, tab.discarded) {
+            engine.forget(discarded);
+        }
+
+        if let Some(view) = tab.view {
+            self.close_view(view);
         }
 
         if self.tabs.is_empty() {
-            self.new_tab(true);
+            self.new_tab();
         } else if index == self.active {
             self.select(index.min(self.tabs.len() - 1));
         } else if index < self.active {
@@ -143,10 +258,131 @@ impl Browser {
         }
     }
 
+    fn close_view(&mut self, view: u64) {
+        if let Some(engine) = &mut self.engine {
+            engine.close(view);
+        }
+        if self.shown == Some(view) {
+            self.shown = None;
+        }
+    }
+
+    fn reopen(&mut self, ctx: &Context) {
+        if let Some((url, _)) = self.closed.pop() {
+            if url != SETTINGS {
+                self.add_tab(true);
+            }
+
+            self.navigate(ctx, &url);
+        }
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize) {
+        let active_id = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+
+        self.active = self.tabs.iter().position(|t| t.id == active_id).unwrap();
+        self.reveal_tab = true;
+        self.tabs_changed = true;
+    }
+
+    fn toggle_pin(&mut self, index: usize) {
+        if let (Some(engine), Some(view)) = (&self.engine, self.tabs[index].view) {
+            engine.pin(view, index >= self.pinned);
+        }
+
+        if index < self.pinned {
+            self.pinned -= 1;
+            self.move_tab(index, self.pinned);
+        } else {
+            self.move_tab(index, self.pinned);
+            self.pinned += 1;
+        }
+    }
+
+    fn save_preferences(&mut self, prefs: Preferences) {
+        if prefs == self.preferences.data {
+            return;
+        }
+
+        let update_engine = prefs.memory != self.preferences.data.memory
+            || prefs.browsing != self.preferences.data.browsing;
+        if let Err(err) = self.preferences.save(prefs) {
+            self.error = Some(format!("Could not save preferences. {err:#}"));
+        } else if update_engine && let Some(engine) = &mut self.engine {
+            engine.set_settings(&self.preferences.data);
+        }
+    }
+
+    fn save_tabs(&mut self, restore: bool) {
+        let addresses = |tabs: &[Tab]| {
+            tabs.iter()
+                .map(|tab| tab.saved_address().unwrap_or_default())
+                .collect()
+        };
+
+        let prefs = Preferences {
+            pinned_tabs: addresses(&self.tabs[..self.pinned]),
+            session: restore.then(|| Session {
+                tabs: addresses(&self.tabs[self.pinned..]),
+                active: self.active,
+            }),
+            ..self.preferences.data.clone()
+        };
+        self.tabs_changed = false;
+        self.save_preferences(prefs);
+    }
+
+    fn toggle_bookmark_bar(&mut self) {
+        let mut prefs = self.preferences.data.clone();
+        prefs.hide_bookmarks_bar = !prefs.hide_bookmarks_bar;
+        self.save_preferences(prefs);
+    }
+
+    fn open_settings(&mut self) {
+        self.settings.query.clear();
+        let index = self
+            .tabs
+            .iter()
+            .position(Tab::is_settings)
+            .unwrap_or_else(|| {
+                let i = self.add_tab(false);
+                self.tabs[i].url = SETTINGS.into();
+
+                i
+            });
+
+        self.select(index);
+    }
+
+    fn open_passwords(&mut self) {
+        self.open_settings();
+        if self.tabs[self.active].url == CLEAR_DATA {
+            self.close_data_dialog(self.active);
+        }
+        self.settings.show_passwords();
+    }
+
     fn navigate(&mut self, ctx: &Context, text: &str) {
-        match destination(text) {
+        if text.trim().eq_ignore_ascii_case(CLEAR_DATA) {
+            self.clear_data_settings(ctx);
+            return;
+        }
+
+        if text.trim().eq_ignore_ascii_case(SETTINGS) {
+            self.open_settings();
+            return;
+        }
+
+        match destination(text, Some(&self.preferences.data.search)) {
             Ok(url) => {
                 self.error = None;
+                let current = &self.tabs[self.active].url;
+                if self.active < self.pinned && !current.is_empty() && !same_site(current, &url) {
+                    self.add_tab(true);
+                }
+
                 self.open(ctx, self.active, url, None);
             }
             Err(err) => {
@@ -156,12 +392,52 @@ impl Browser {
         }
     }
 
-    fn open(&mut self, ctx: &Context, index: usize, url: String, navigation: Option<String>) {
-        let engine = self
-            .engine
-            .get_or_insert_with(|| Engine::start(ctx.clone(), self.profile.join("Web")));
+    fn engine(&mut self, ctx: &Context) -> &mut Engine {
+        self.engine.get_or_insert_with(|| {
+            let mut engine = Engine::start(ctx.clone(), self.profile.join("Web"));
+            engine.set_settings(&self.preferences.data);
+
+            engine
+        })
+    }
+
+    fn wake(&mut self, ctx: &Context, index: usize) {
         let tab = &mut self.tabs[index];
+        if tab.view.is_some()
+            || tab.requested
+            || tab.crashed
+            || tab.url.is_empty()
+            || tab.is_local_settings()
+        {
+            return;
+        }
+
+        let id = tab.id;
+        tab.loading = true;
+        tab.requested = true;
+        self.engine(ctx).create(id, ctx.pixels_per_point());
+    }
+
+    fn open(&mut self, ctx: &Context, index: usize, url: String, navigation: Option<String>) {
+        if self.tabs[index].is_settings() {
+            self.passwords.lock();
+        }
+
+        if self.tabs[index].url == CLEAR_DATA && self.tabs[index].view.is_some() {
+            self.close_data_dialog(index);
+        }
+
+        let tab = &mut self.tabs[index];
+        if let (Some(engine), Some(discarded)) = (&self.engine, tab.discarded.take()) {
+            engine.forget(discarded);
+        }
+        if tab.url != url {
+            tab.favicon = None;
+        }
+
+        self.tabs_changed = true;
         tab.url = url;
+        tab.pending_bookmark = None;
         tab.title.clear();
         tab.crashed = false;
         tab.loading = true;
@@ -173,16 +449,24 @@ impl Browser {
             ctx.memory_mut(|m| m.surrender_focus(Self::address_id()));
         }
 
-        if let Some(view) = tab.view {
+        if let (Some(engine), Some(view)) = (&self.engine, tab.view) {
             engine.load(view, &tab.url, tab.navigation.take().as_deref());
-        } else if !tab.requested {
-            tab.requested = true;
-            engine.create(tab.id, ctx.pixels_per_point());
+        } else {
+            self.wake(ctx, index);
         }
     }
 
     fn act(&mut self, ctx: &Context, action: Action) {
         let tab = &self.tabs[self.active];
+        if tab.url == CLEAR_DATA && matches!(action, Action::Back) && tab.back {
+            self.close_data_dialog(self.active);
+            return;
+        }
+
+        if tab.is_settings() {
+            return;
+        }
+
         if let (Some(engine), Some(view)) = (&self.engine, tab.view) {
             engine.act(view, action);
         } else if matches!(action, Action::Reload) && !tab.url.is_empty() {
@@ -190,48 +474,68 @@ impl Browser {
         }
     }
 
-    fn change_bookmark(&mut self, index: Option<usize>, entry: Option<Bookmark>) {
-        if let Err(err) = self.bookmarks.change(index, entry) {
-            self.error = Some(format!("Could not save bookmarks. {err:#}"));
-        }
-    }
-
-    fn bookmark(&mut self) {
-        let tab = &self.tabs[self.active];
-        if tab.url.is_empty() {
-            return;
-        }
-
-        if let Some(index) = self.bookmarks.find(&tab.url) {
-            self.change_bookmark(Some(index), None);
-        } else if destination(&tab.url).is_ok_and(|url| url == tab.url) {
-            let entry = Bookmark {
-                title: tab.label().chars().take(120).collect(),
-                url: tab.url.clone(),
-            };
-            self.change_bookmark(None, Some(entry));
-        } else {
-            self.error = Some("This address cannot be saved.".into());
-        }
-    }
-
     fn by_view(&self, view: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.view == Some(view))
+    }
+
+    fn close_data_dialog(&mut self, index: usize) {
+        if let Some(view) = self.tabs[index].view {
+            self.close_view(view);
+        }
+
+        self.tabs[index] = Tab {
+            id: self.tabs[index].id,
+            url: SETTINGS.into(),
+            ..Default::default()
+        };
+        if index == self.active {
+            self.select(index);
+        }
+    }
+
+    fn can_discard(&self, view: u64) -> Option<usize> {
+        let i = self.by_view(view)?;
+        let tab = &self.tabs[i];
+        let eligible = self
+            .preferences
+            .data
+            .memory
+            .discard_hidden_tabs_after_minutes
+            != 0
+            && i != self.active
+            && i >= self.pinned
+            && !tab.loading
+            && !tab.crashed
+            && (tab.url.starts_with("https://") || tab.url.starts_with("http://"));
+
+        eligible.then_some(i)
     }
 
     fn handle(&mut self, ctx: &Context, event: Event) {
         match event {
             Event::Created { request, view } => {
                 let engine = self.engine.as_mut().unwrap();
-                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == request) else {
+                let Some(i) = self.tabs.iter().position(|t| t.id == request) else {
                     engine.close(view);
                     return;
                 };
 
+                let tab = &mut self.tabs[i];
                 tab.view = Some(view);
                 tab.requested = false;
                 engine.attach(view);
-                engine.load(view, &tab.url, tab.navigation.take().as_deref());
+                engine.pin(view, i < self.pinned);
+                if i != self.active {
+                    engine.show(view, false);
+                }
+
+                if let Some(discarded) = tab.discarded.take() {
+                    engine.restore(view, discarded);
+                } else if tab.url == CLEAR_DATA {
+                    engine.open_data_dialog(view);
+                } else {
+                    engine.load(view, &tab.url, tab.navigation.take().as_deref());
+                }
             }
             Event::Open {
                 url,
@@ -240,12 +544,12 @@ impl Browser {
             } => {
                 if navigation.is_some() || url.starts_with("http://") || url.starts_with("https://")
                 {
-                    let index = self.new_tab(activate);
+                    let index = self.add_tab(activate);
                     self.open(ctx, index, url, navigation);
                 }
             }
             Event::Adopt(view) if self.by_view(view).is_none() => {
-                let index = self.new_tab(true);
+                let index = self.add_tab(true);
                 self.focus_address = false;
                 self.tabs[index].view = Some(view);
                 self.engine.as_mut().unwrap().attach(view);
@@ -257,6 +561,34 @@ impl Browser {
                     self.close(i);
                 }
             }
+            Event::Discard(view, generation) => {
+                let eligible = self.can_discard(view).is_some();
+                let engine = self.engine.as_mut().unwrap();
+                if eligible {
+                    engine.discard(view, generation);
+                } else {
+                    engine.decline_discard(view, generation);
+                }
+            }
+            Event::Discarded(view, discarded) => {
+                let Some(i) = self.can_discard(view) else {
+                    self.engine.as_ref().unwrap().forget(discarded);
+                    return;
+                };
+
+                let tab = &mut self.tabs[i];
+                tab.discarded = Some(discarded);
+                tab.view = None;
+                self.close_view(view);
+            }
+            Event::RestoreFailed(view) => {
+                if let Some(i) = self.by_view(view) {
+                    self.engine
+                        .as_ref()
+                        .unwrap()
+                        .load(view, &self.tabs[i].url, None);
+                }
+            }
             Event::Activate(view) => {
                 if let Some(i) = self.by_view(view) {
                     self.select(i);
@@ -264,10 +596,25 @@ impl Browser {
             }
             Event::Url(view, url) => {
                 if let Some(i) = self.by_view(view) {
+                    // Ladybird inserts #privacy into history before showing the dialog.
+                    if self.tabs[i].url == CLEAR_DATA && url == "about:settings#privacy" {
+                        return;
+                    }
+
                     if i == self.active && !ctx.memory(|m| m.has_focus(Self::address_id())) {
                         self.address.clone_from(&url);
                     }
-                    self.tabs[i].url = url;
+
+                    let tab = &mut self.tabs[i];
+                    if !same_site(&tab.url, &url) {
+                        tab.favicon = None;
+                        tab.pending_bookmark = None;
+                    } else if !tab.loading && tab.url != url {
+                        tab.pending_bookmark = None;
+                    }
+
+                    self.tabs_changed |= tab.url != url;
+                    tab.url = url;
                 }
             }
             Event::Title(view, title) => {
@@ -277,8 +624,29 @@ impl Browser {
             }
             Event::History(view, back, forward) => {
                 if let Some(i) = self.by_view(view) {
+                    // Closing the dialog goes back to Ladybird's settings page.
+                    if self.tabs[i].url == CLEAR_DATA && forward {
+                        self.close_data_dialog(i);
+                        return;
+                    }
+
                     self.tabs[i].back = back;
                     self.tabs[i].forward = forward;
+                }
+            }
+            Event::HistoryCleared(since_ns) => {
+                let since = UNIX_EPOCH + Duration::from_nanos(since_ns.max(0) as u64);
+                self.closed.retain(|(_, closed)| *closed < since);
+            }
+            Event::TimeRange(menu) => {
+                let tab = &self.tabs[self.active];
+                if tab.url == CLEAR_DATA
+                    && tab.view == Some(menu.view)
+                    && self.settings.time_range.is_none()
+                {
+                    self.settings.time_range = Some(menu);
+                } else {
+                    self.engine.as_ref().unwrap().choose_time_range(&menu, None);
                 }
             }
             Event::Loading(view, loading) => {
@@ -293,7 +661,8 @@ impl Browser {
             }
             Event::Favicon(view, favicon) => {
                 if let Some(i) = self.by_view(view) {
-                    self.tabs[i].favicon = favicon;
+                    self.tabs[i].favicon = favicon.and_then(Favicon::from_tab);
+                    self.remember_favicon(i);
                 }
             }
             Event::Hover(view, url) => {
@@ -303,25 +672,47 @@ impl Browser {
             }
             Event::Crash(view, crashed) => {
                 if let Some(i) = self.by_view(view) {
+                    if crashed && self.tabs[i].url == CLEAR_DATA {
+                        self.close_data_dialog(i);
+                        self.error = Some("The browsing data dialog stopped.".into());
+                        return;
+                    }
+
                     self.tabs[i].crashed = crashed;
                 }
             }
         }
     }
 
+    fn blocked(&self, ctx: &Context) -> bool {
+        self.bookmark_ui.is_open() || self.settings.time_range.is_some() || Popup::is_any_open(ctx)
+    }
+
     fn shortcuts(&mut self, ctx: &Context) {
-        if self.edit.is_some() || eframe::egui::Popup::is_any_open(ctx) {
+        if self.blocked(ctx) {
             return;
         }
 
         let take = |m, key| ctx.input_mut(|i| i.consume_key(m, key));
         let ctrl = |key| take(Modifiers::COMMAND, key);
-        if ctrl(Key::L) || take(Modifiers::NONE, Key::F6) {
+        if ctrl(Key::Comma) {
+            self.open_settings();
+        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::Delete) {
+            self.clear_data_settings(ctx);
+        } else if ctrl(Key::L) || take(Modifiers::NONE, Key::F6) {
             self.focus_address = true;
+        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+            self.reopen(ctx);
         } else if ctrl(Key::T) {
-            self.new_tab(true);
+            self.new_tab();
         } else if ctrl(Key::W) {
-            self.close(self.active);
+            if self.active >= self.pinned {
+                self.close(self.active);
+            }
+        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::B) {
+            self.toggle_bookmark_bar();
+        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
+            self.bookmark_ui.manage = true;
         } else if ctrl(Key::D) {
             self.bookmark();
         } else if ctrl(Key::R) || take(Modifiers::NONE, Key::F5) {
@@ -346,6 +737,11 @@ impl Browser {
 
 impl eframe::App for Browser {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.passwords.tick(
+            ctx,
+            self.tabs[self.active].is_local_settings() && self.settings.passwords_visible(),
+        );
+
         for _ in 0..256 {
             let Some(engine) = &mut self.engine else {
                 return;
@@ -357,13 +753,19 @@ impl eframe::App for Browser {
                 Err(err) => {
                     self.error = Some(format!("{err:#}"));
                     self.engine = None;
+                    self.settings.time_range = None;
                     self.shown = None;
                     for tab in &mut self.tabs {
+                        tab.crashed |= tab.view.is_some() || tab.requested;
+                        tab.discarded = None;
                         tab.view = None;
                         tab.requested = false;
                         tab.loading = false;
-                        tab.crashed = !tab.url.is_empty();
                     }
+                    if let Some(i) = self.tabs.iter().position(|tab| tab.url == CLEAR_DATA) {
+                        self.close_data_dialog(i);
+                    }
+
                     return;
                 }
             }
@@ -371,7 +773,7 @@ impl eframe::App for Browser {
         ctx.request_repaint();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let first_pass = ctx.current_pass_index() == 0;
         if first_pass {
@@ -379,15 +781,34 @@ impl eframe::App for Browser {
         }
 
         ui.spacing_mut().item_spacing.y = 0.;
-        let blocked = self.edit.is_some() || eframe::egui::Popup::is_any_open(&ctx);
+        let blocked = self.blocked(&ctx);
         let editing = ctx.memory(|m| m.has_focus(Self::address_id()));
-        self.chrome(ui);
-        self.page(ui, first_pass && !blocked, !editing);
+        let title_bar = self.chrome(ui);
+        let resizing = window::title_bar(ui, frame, title_bar);
+
+        self.wake(&ctx, self.active);
+        self.page(ui, first_pass && !blocked && !resizing, !editing);
+        self.time_range_menu(ui);
+        self.bookmark_dialogs(ui);
+        self.bookmark_file_dialog(frame);
+        self.passwords.file_dialog(frame);
+
+        if self.tabs_changed {
+            self.save_tabs(self.preferences.data.session.is_some());
+        }
 
         let title = format!("{} — Janua", self.tabs[self.active].label());
         if title != self.window_title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.window_title = title;
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.passwords.lock();
+        self.save_new_tab_url();
+        if self.tabs_changed {
+            self.save_tabs(self.preferences.data.session.is_some());
         }
     }
 }

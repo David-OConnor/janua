@@ -15,11 +15,11 @@ struct Bitmap {
 }
 
 impl Bitmap {
-    fn read(r: &mut Reader, handle: &Attachment) -> Result<Self> {
+    fn read(r: &mut Reader, handle: &Attachment, max_side: usize) -> Result<Self> {
         ensure!(r.u8()? == 1, "Ladybird did not provide a CPU bitmap");
         let size = [r.u32()? as usize, r.u32()? as usize];
         ensure!(
-            size.iter().all(|s| (1..=32768).contains(s)),
+            size.iter().all(|s| (1..=max_side).contains(s)),
             "Invalid bitmap dimensions"
         );
 
@@ -55,16 +55,13 @@ impl Bitmap {
 }
 
 pub fn favicon(r: &mut Reader, handles: &[Attachment]) -> Result<Option<ColorImage>> {
-    if r.u8()? == 0 || handles.is_empty() {
+    if r.u8()? == 0 {
         return Ok(None);
     }
 
-    let bitmap = Bitmap::read(r, &handles[0])?;
+    ensure!(!handles.is_empty(), "Missing favicon bitmap");
+    let bitmap = Bitmap::read(r, &handles[0], 512)?;
     let [w, h] = bitmap.size;
-    if w > 256 || h > 256 {
-        return Ok(None);
-    }
-
     let pixels = bitmap
         .memory
         .bytes()
@@ -109,7 +106,7 @@ impl Surface {
                 self.front = Some(id);
             }
             ensure!(r.u8()? == 0, "Unsupported shared GPU handle");
-            self.buffers.insert(id, Bitmap::read(r, handle)?);
+            self.buffers.insert(id, Bitmap::read(r, handle, 32768)?);
         }
 
         Ok(())
