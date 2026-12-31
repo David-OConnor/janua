@@ -6,4 +6,10 @@
 /target
 Cargo.lock
 
-# Program-specific
+AGENTS.md
+
+# Releases
+*.zip
+
+# Code signing config, read by win_exe_signing.ps1
+/signing_metadata.json

@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use eframe::egui::{ProgressBar, Ui, ViewportCommand};
+use eframe::egui::{ProgressBar, RichText, Ui, ViewportCommand};
 use software_manager::{Application, Error, UpdateStatus};
 
-use super::{Browser, MUTED, Page, heading, section};
+use super::{Browser, Page, SettingsText, heading, section};
+use crate::ui::theme::palette;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEYWORDS: &str = "janua version check for updates release notes download and install restart";
@@ -38,24 +39,24 @@ impl Browser {
 
         match updater.status() {
             UpdateStatus::Idle => {
-                check = ui.button("Check for updates").clicked();
+                check = ui.searchable_button("Check for updates").clicked();
             }
             UpdateStatus::Checking(_) => {
                 ui.spinner();
-                ui.label("Checking for updates…");
+                ui.searchable_label("Checking for updates…");
             }
             UpdateStatus::UpToDate => {
-                ui.label("This is the latest version.");
-                check = ui.button("Check again").clicked();
+                ui.searchable_label("This is the latest version.");
+                check = ui.searchable_button("Check again").clicked();
             }
             UpdateStatus::Available(release) => {
-                ui.label(format!("Version {} is available.", release.version));
-                if ui.link("Release notes").clicked() {
+                ui.searchable_label(format!("Version {} is available.", release.version));
+                if ui.link(ui.searchable_text("Release notes")).clicked() {
                     notes = Some(release.page_url.clone());
                 }
 
                 download = ui
-                    .button("Download and install")
+                    .searchable_button("Download and install")
                     .on_hover_text(format!(
                         "Download the update ({:.1} MB). You can restart to install it when ready.",
                         release.size as f64 / 1_000_000.
@@ -72,22 +73,24 @@ impl Browser {
                 );
             }
             UpdateStatus::Ready(staged) => {
-                ui.label(format!("Version {} is downloaded.", staged.release.version));
+                ui.searchable_label(format!("Version {} is downloaded.", staged.release.version));
                 install = ui
-                    .button("Restart and install")
+                    .searchable_button("Restart and install")
                     .on_hover_text("Save your work first. Restarting Janua closes all tabs.")
                     .clicked();
             }
             UpdateStatus::Installing => {
-                ui.label("Installing…");
+                ui.searchable_label("Installing…");
             }
             UpdateStatus::Failed(error @ Error::NoRelease) => {
-                ui.colored_label(MUTED, error.to_string());
-                check = ui.button("Check again").clicked();
+                ui.searchable_label(RichText::new(error.to_string()).color(palette(ui).muted));
+                check = ui.searchable_button("Check again").clicked();
             }
             UpdateStatus::Failed(error) => {
-                ui.colored_label(ui.visuals().error_fg_color, error.to_string());
-                check = ui.button("Try again").clicked();
+                ui.searchable_label(
+                    RichText::new(error.to_string()).color(ui.visuals().error_fg_color),
+                );
+                check = ui.searchable_button("Try again").clicked();
             }
         }
 

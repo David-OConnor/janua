@@ -5,6 +5,8 @@ use eframe::egui::{
     vec2,
 };
 
+use crate::ui::theme::palette;
+
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Back,
@@ -25,10 +27,13 @@ pub(super) enum Icon {
     Folder,
     Downloads,
     Memory,
+    Muted,
     Shield,
     Extensions,
     Key,
     Eye(bool),
+    Appearance,
+    Sidebar(bool),
     Search,
 }
 
@@ -40,6 +45,19 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
     };
 
     match icon {
+        Icon::Appearance => {
+            p.circle_stroke(center, 8. * scale, stroke);
+            let half = (0..=16)
+                .map(|i| center + Vec2::angled((i as f32 / 16. - 0.5) * PI) * (8. * scale))
+                .collect();
+            p.add(Shape::convex_polygon(half, color, Stroke::NONE));
+        }
+        Icon::Sidebar(right) => {
+            let rect = Rect::from_two_pos(at(-8., -7.), at(8., 7.));
+            p.rect_stroke(rect, 2., stroke, StrokeKind::Middle);
+            let x = if right { 2.5 } else { -2.5 };
+            line([at(x, -7.), at(x, 7.)]);
+        }
         Icon::Back | Icon::Forward => {
             let d = if matches!(icon, Icon::Back) { 1. } else { -1. };
             line([at(-7. * d, 0.), at(7. * d, 0.)]);
@@ -77,6 +95,22 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
         Icon::Close => {
             line([at(-5., -5.), at(5., 5.)]);
             line([at(5., -5.), at(-5., 5.)]);
+        }
+        Icon::Muted => {
+            p.add(Shape::line(
+                vec![
+                    at(-8., -3.),
+                    at(-5., -3.),
+                    at(-1., -7.),
+                    at(-1., 7.),
+                    at(-5., 3.),
+                    at(-8., 3.),
+                    at(-8., -3.),
+                ],
+                stroke,
+            ));
+            line([at(3., -2.5), at(8., 2.5)]);
+            line([at(3., 2.5), at(8., -2.5)]);
         }
         Icon::Minimize => line([at(-6., 0.), at(6., 0.)]),
         Icon::Maximize => {
@@ -265,13 +299,12 @@ pub(super) fn button(ui: &Ui, rect: Rect, icon: Icon, label: &str, enabled: bool
         },
     );
     if enabled && response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 6, Color32::from_rgb(215, 225, 238));
+        ui.painter().rect_filled(rect, 6, palette(ui).hover);
     }
     let color = match icon {
         Icon::Star(true) => Color32::from_rgb(223, 143, 15),
-        _ if !enabled => Color32::from_rgb(161, 174, 192),
-        _ => Color32::from_rgb(37, 61, 92),
+        _ if !enabled => palette(ui).muted.gamma_multiply(0.65),
+        _ => palette(ui).ink,
     };
     draw(ui.painter(), rect.center(), icon, color, 1.);
 

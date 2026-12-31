@@ -8,14 +8,17 @@ use crate::{
     engine::{Action, Engine},
     ui::{
         Browser,
-        chrome::{BAR, INK, LINE, caption},
+        chrome::caption,
         icons::{self, Icon},
+        permissions::Permissions,
+        theme::palette,
     },
 };
 
 pub(super) struct PopupWindow {
     pub key: u64,
     pub panel: Panel,
+    pub permissions: Permissions,
     origin: String,
     builder: ViewportBuilder,
     size: [u32; 2],
@@ -40,6 +43,7 @@ impl PopupWindow {
         Self {
             key,
             panel: Panel::new(view, name),
+            permissions: Permissions::default(),
             origin,
             builder,
             size,
@@ -75,7 +79,7 @@ impl PopupWindow {
         }
 
         let bar = rect.with_max_y(rect.top() + 38.);
-        ui.painter().rect_filled(bar, 0, BAR);
+        ui.painter().rect_filled(bar, 0, palette(ui).bar);
         let mut button = Rect::from_center_size(bar.left_center() + vec2(20., 0.), vec2(30., 30.));
         for (icon, label, action, modifiers, key) in [
             (
@@ -108,12 +112,32 @@ impl PopupWindow {
             button = button.translate(vec2(33., 0.));
         }
 
-        caption(ui, bar.with_min_x(button.left() + 5.), &self.origin, INK);
-        ui.painter().hline(bar.x_range(), bar.bottom(), (1., LINE));
+        if self.permissions.site.origin.is_some() {
+            self.permissions
+                .site_button(ui, button, engine, view, &self.origin);
+            button = button.translate(vec2(33., 0.));
+        }
+        caption(
+            ui,
+            bar.with_min_x(button.left() + 5.),
+            &self.origin,
+            palette(ui).ink,
+        );
+        ui.painter()
+            .hline(bar.x_range(), bar.bottom(), (1., palette(ui).line));
         let page = rect.with_min_y(bar.bottom() + 1.);
-        self.panel.page(ui, engine, page, menu.is_none(), focused);
+        let blocked = self.permissions.pending() || eframe::egui::Popup::is_any_open(ui.ctx());
+        self.panel.page(
+            ui,
+            engine,
+            page,
+            menu.is_none() && !blocked,
+            focused && !blocked,
+        );
         if let Some(menu) = menu {
-            menu.show_page(ui, engine, page);
+            menu.show_page(ui, engine, page, None);
+        } else {
+            self.permissions.show(ui.ctx(), engine, &self.origin);
         }
 
         true

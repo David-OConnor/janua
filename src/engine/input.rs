@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 
 use super::{
-    Action, Engine,
+    Action, Engine, PasteMode,
     messages::server,
     wire::{self, Wire},
 };
@@ -76,7 +76,49 @@ struct Mouse {
     modifiers: Modifiers,
 }
 
+struct KeyEvent {
+    key: Key,
+    physical_key: Key,
+    pressed: bool,
+    modifiers: Modifiers,
+    text: Option<char>,
+    repeat: bool,
+}
+
 impl Input {
+    fn send_key(&mut self, engine: &Engine, view: u64, event: KeyEvent) {
+        self.serial += 1;
+        engine.view(server::ENQUEUE_KEY_EVENT, view, |b| {
+            b.put(self.serial);
+            b.put(!event.pressed);
+            b.put(code(event.key));
+            b.put(modifiers(event.modifiers));
+            b.put(event.text.map_or(0, u32::from));
+            b.put(event.repeat);
+            b.put(event.pressed && event.text.is_some());
+            b.extend([0; 2]); // No async scroll or pending scroll count
+            b.put(0u64);
+            b.put(0u32); // No native editing commands
+            b.put(false);
+            b.put(code(event.physical_key));
+            b.put(code(event.key));
+        });
+    }
+
+    pub fn press_key(&mut self, engine: &Engine, view: u64, key: Key) {
+        for pressed in [true, false] {
+            let event = KeyEvent {
+                key,
+                physical_key: key,
+                pressed,
+                modifiers: Modifiers::NONE,
+                text: None,
+                repeat: false,
+            };
+            self.send_key(engine, view, event);
+        }
+    }
+
     fn send_mouse(&mut self, engine: &Engine, view: u64, rect: Rect, scale: f32, mouse: Mouse) {
         self.serial += 1;
         engine.view(server::ENQUEUE_MOUSE_EVENT, view, |b| {
@@ -126,7 +168,7 @@ impl Input {
 
     pub fn forward(
         &mut self,
-        engine: &Engine,
+        engine: &mut Engine,
         view: u64,
         rect: Rect,
         input: &InputState,
@@ -161,8 +203,8 @@ impl Input {
                         PointerButton::Extra2 => 16,
                     };
 
-                    // A context menu can open between the press and release.
-                    if !interactive && (*pressed || self.buttons & bit == 0) {
+                    // A menu or tab shortcut can consume the press before we see the release.
+                    if (*pressed && !interactive) || (!*pressed && self.buttons & bit == 0) {
                         continue;
                     }
 
@@ -241,6 +283,14 @@ impl Input {
                         continue;
                     }
 
+                    if *pressed
+                        && *key == Key::V
+                        && mods.matches_exact(Modifiers::COMMAND | Modifiers::SHIFT)
+                    {
+                        engine.paste(view, PasteMode::PlainText);
+                        continue;
+                    }
+
                     // winit supplies the text of a key just after its down event.
                     let text = match events.peek() {
                         Some(Event::Text(s)) if *pressed && s.chars().count() == 1 => {
@@ -252,22 +302,16 @@ impl Input {
                         _ if *key == Key::Enter => Some('\n'),
                         _ => None,
                     };
-                    self.serial += 1;
-                    engine.view(server::ENQUEUE_KEY_EVENT, view, |b| {
-                        b.put(self.serial);
-                        b.put(!pressed);
-                        b.put(code(*key));
-                        b.put(modifiers(*mods));
-                        b.put(text.map_or(0, u32::from));
-                        b.put(*repeat);
-                        b.put(*pressed && text.is_some());
-                        b.extend([0; 2]); // No async scroll or pending scroll count
-                        b.put(0u64);
-                        b.put(0u32); // No native editing commands
-                        b.put(false);
-                        b.put(code(physical_key.unwrap_or(*key)));
-                        b.put(code(*key));
-                    });
+
+                    let event = KeyEvent {
+                        key: *key,
+                        physical_key: physical_key.unwrap_or(*key),
+                        pressed: *pressed,
+                        modifiers: *mods,
+                        text,
+                        repeat: *repeat,
+                    };
+                    self.send_key(engine, view, event);
                     continue;
                 }
                 Event::Copy => {

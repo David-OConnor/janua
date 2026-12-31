@@ -18,6 +18,13 @@ pub struct Favicon {
 }
 
 impl Favicon {
+    pub fn from_png(png: String) -> Self {
+        Self {
+            png,
+            texture: OnceCell::new(),
+        }
+    }
+
     pub fn from_data_url(value: &str) -> Option<Self> {
         if value.len() > 512 * 1024 {
             return None;
@@ -54,10 +61,7 @@ impl Favicon {
         let mut png = Cursor::new(Vec::new());
         rgba.write_to(&mut png, ImageFormat::Png).ok()?;
 
-        Some(Self {
-            png: STANDARD.encode(png.into_inner()),
-            texture: OnceCell::new(),
-        })
+        Some(Self::from_png(STANDARD.encode(png.into_inner())))
     }
 
     pub fn texture(&self, ctx: &Context) -> Option<&TextureHandle> {

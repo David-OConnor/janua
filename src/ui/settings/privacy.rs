@@ -1,6 +1,6 @@
 use eframe::egui::{Button, Context, Id, Popup, PopupKind, Ui};
 
-use super::{Browser, Page, heading, section, setting, switch};
+use super::{Browser, Page, SettingsText, heading, section, setting, switch};
 use crate::{
     engine::{CLEAR_DATA, PrivacySettings},
     ui::menu::menu_style,
@@ -88,7 +88,7 @@ impl Browser {
                     72.,
                     |ui| {
                         if ui
-                            .add_sized([72., 28.], Button::new("Clear…"))
+                            .add_sized([72., 28.], Button::new(ui.searchable_text("Clear…")))
                             .on_hover_text("Ctrl+Shift+Delete")
                             .clicked()
                         {
@@ -104,7 +104,10 @@ impl Browser {
         }
 
         if self.engine.is_none() && self.error.is_some() {
-            if !ui.button("Retry loading privacy settings").clicked() {
+            if !ui
+                .searchable_button("Retry loading privacy settings")
+                .clicked()
+            {
                 return true;
             }
 
@@ -113,7 +116,7 @@ impl Browser {
 
         let engine = self.engine(ui.ctx());
         let Some(mut privacy) = engine.privacy() else {
-            ui.weak("Loading privacy settings…");
+            ui.searchable_weak("Loading privacy settings…");
 
             return true;
         };
@@ -173,7 +176,7 @@ fn automatic_connections(ui: &mut Ui, privacy: &mut PrivacySettings, filters: bo
                     checks,
                 );
             } else {
-                ui.weak("Updates for this build of Ladybird are managed externally.");
+                ui.searchable_weak("Updates for this build of Ladybird are managed externally.");
             }
         }
     });

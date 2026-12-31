@@ -12,10 +12,13 @@ use rfd::FileDialog;
 
 use super::{
     Browser,
-    chrome::{BAR, BLUE, INK, LINE, MUTED, caption_at_size},
+    chrome::caption_at_size,
     icons::{self, Icon},
 };
-use crate::engine::{Download, DownloadStatus, Engine};
+use crate::{
+    engine::{Download, DownloadStatus, Engine},
+    ui::theme::palette,
+};
 
 const ROW_HEIGHT: f32 = 64.;
 
@@ -77,7 +80,7 @@ fn show_in_folder(path: &Path) -> std::io::Result<()> {
 impl Browser {
     pub(super) fn downloads_button(&mut self, ui: &mut Ui, rect: Rect) {
         if Popup::is_id_open(ui.ctx(), popup_id()) {
-            ui.painter().rect_filled(rect, 6., LINE);
+            ui.painter().rect_filled(rect, 6., palette(ui).line);
         }
 
         let button = icons::button(ui, rect, Icon::Downloads, "Downloads  ·  Ctrl+J", true);
@@ -88,12 +91,12 @@ impl Browser {
             .unwrap_or_default();
         if items.iter().rev().any(Download::is_active) {
             ui.painter()
-                .circle_filled(rect.right_top() + vec2(-4., 4.), 3.5, BLUE);
+                .circle_filled(rect.right_top() + vec2(-4., 4.), 3.5, palette(ui).blue);
         }
 
         let frame = Frame::popup(ui.style())
-            .fill(Color32::WHITE)
-            .stroke((1., LINE))
+            .fill(palette(ui).surface)
+            .stroke((1., palette(ui).line))
             .corner_radius(11.)
             .inner_margin(14);
         Popup::from_toggle_button_response(&button)
@@ -106,13 +109,20 @@ impl Browser {
                 ui.set_width(350.);
                 ui.spacing_mut().item_spacing.y = 0.;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Downloads").size(16.).strong().color(INK));
+                    ui.label(
+                        RichText::new("Downloads")
+                            .size(16.)
+                            .strong()
+                            .color(palette(ui).ink),
+                    );
                     if let Some(engine) = &self.engine
                         && items.iter().any(|d| !d.is_active())
                     {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let clear = Button::new(RichText::new("Clear finished").color(BLUE))
-                                .frame(false);
+                            let clear = Button::new(
+                                RichText::new("Clear finished").color(palette(ui).blue),
+                            )
+                            .frame(false);
                             if ui.add(clear).clicked() {
                                 engine.clear_finished_downloads();
                             }
@@ -141,7 +151,7 @@ impl Browser {
 
 fn download_list<'a>(ui: &mut Ui, items: &'a [Download]) -> Option<DownloadAction<'a>> {
     let Some(newest) = items.last() else {
-        ui.colored_label(MUTED, "No downloads to show.");
+        ui.colored_label(palette(ui).muted, "No downloads to show.");
         return None;
     };
 
@@ -196,14 +206,14 @@ fn download_row<'a>(ui: &mut Ui, item: &'a Download) -> Option<DownloadAction<'a
     }
 
     let p = ui.painter();
-    p.hline(row.x_range(), row.top(), (1., LINE));
-    p.rect_filled(badge, 5., BAR);
-    p.rect_stroke(badge, 5., (1., LINE), StrokeKind::Inside);
+    p.hline(row.x_range(), row.top(), (1., palette(ui).line));
+    p.rect_filled(badge, 5., palette(ui).bar);
+    p.rect_stroke(badge, 5., (1., palette(ui).line), StrokeKind::Inside);
 
     let total = item.total.filter(|&n| n > 0);
     if total.is_none() && matches!(item.status, DownloadStatus::InProgress) {
         Spinner::new()
-            .color(BLUE)
+            .color(palette(ui).blue)
             .paint_at(ui, Rect::from_center_size(badge.center(), vec2(20., 20.)));
     } else if let Some(ext) = extension
         && !ext.is_empty()
@@ -215,10 +225,10 @@ fn download_row<'a>(ui: &mut Ui, item: &'a Download) -> Option<DownloadAction<'a
             Align2::CENTER_CENTER,
             ext.to_ascii_uppercase(),
             FontId::proportional(size),
-            BLUE,
+            palette(ui).blue,
         );
     } else {
-        icons::draw(p, badge.center(), Icon::Downloads, BLUE, 0.9);
+        icons::draw(p, badge.center(), Icon::Downloads, palette(ui).blue, 0.9);
     }
 
     let name = item
@@ -226,7 +236,13 @@ fn download_row<'a>(ui: &mut Ui, item: &'a Download) -> Option<DownloadAction<'a
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("Download");
-    caption_at_size(ui, text.translate(vec2(0., -10.)), name, INK, 14.);
+    caption_at_size(
+        ui,
+        text.translate(vec2(0., -10.)),
+        name,
+        palette(ui).ink,
+        14.,
+    );
     hit.on_hover_ui(|ui| {
         ui.label(item.path.display().to_string());
         if let DownloadStatus::Failed(Some(reason)) = &item.status {
@@ -235,17 +251,17 @@ fn download_row<'a>(ui: &mut Ui, item: &'a Download) -> Option<DownloadAction<'a
     });
 
     let received = size(item.received);
-    let mut color = MUTED;
+    let mut color = palette(ui).muted;
     let status = match &item.status {
         DownloadStatus::InProgress if let Some(total) = total => {
             let fraction = (item.received as f64 / total as f64).min(1.) as f32;
             let track =
                 Rect::from_min_size(text.left_bottom() - vec2(0., 9.), vec2(text.width(), 4.));
-            p.rect_filled(track, 2., BAR);
+            p.rect_filled(track, 2., palette(ui).bar);
             p.rect_filled(
                 track.with_max_x(track.left() + fraction * track.width()),
                 2.,
-                BLUE,
+                palette(ui).blue,
             );
 
             format!("{received} of {}  ·  {:.0}%", size(total), fraction * 100.)

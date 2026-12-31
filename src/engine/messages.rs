@@ -7,7 +7,12 @@ pub mod server {
     pub const INITIALIZE_REPLY: u32 = 2;
     pub const CREATE_VIEW: u32 = 3;
     pub const CREATE_VIEW_REPLY: u32 = 4;
+    pub const VIEW_DESCRIPTION: u32 = 5;
+    pub const VIEW_DESCRIPTION_REPLY: u32 = 6;
     pub const UI_DID_START: u32 = 7;
+    pub const ADD_WEB_UI_PAGE: u32 = 8;
+    pub const SEND_WEB_UI_MESSAGE: u32 = 9;
+    pub const UI_INFO_CHANGED: u32 = 33;
     pub const CONFIRM_EXTENSION_CLOSE: u32 = 42;
     pub const CONFIRM_EXTENSION_CLOSE_REPLY: u32 = 43;
     pub const SESSION_HISTORY_SNAPSHOT: u32 = 46;
@@ -18,8 +23,14 @@ pub mod server {
     pub const KEEP_STATE_FOR_DISCARDING_REPLY: u32 = 51;
     pub const RESTORE_DISCARDED_STATE: u32 = 52;
     pub const DECLINE_DISCARD: u32 = 53;
+    pub const UNLOAD_BY_USER_CHECK: u32 = 54;
+    pub const UNLOAD_BY_USER_CHECK_REPLY: u32 = 55;
+    pub const UNLOAD_BY_USER: u32 = 56;
     pub const FORGET_DISCARDED_STATE: u32 = 57;
     pub const RELEASE_HELD_NAVIGATION: u32 = 58;
+    pub const SET_SITE_PERMISSION: u32 = 65;
+    pub const DID_SHOW_PERMISSION_PROMPT: u32 = 66;
+    pub const DID_CHOOSE_PERMISSION_PROMPT_DEVICE: u32 = 67;
     pub const LOAD_HELD_NAVIGATION: u32 = 68;
     pub const TRAVERSE_THE_HISTORY_BY_DELTA: u32 = 70;
     pub const CONTEXT_MENU_NAVIGATION_ACTION: u32 = 79;
@@ -46,6 +57,8 @@ pub mod server {
     pub const UPDATE_SETTINGS: u32 = 148;
     pub const DESTROY_VIEW: u32 = 150;
     pub const SET_VIEWPORT: u32 = 151;
+    pub const SET_SYSTEM_THEME: u32 = 152;
+    pub const SET_PAGE_BACKGROUND_COLOR_TO_SYSTEM_CANVAS: u32 = 154;
     pub const RELEASE_BACKING_STORE: u32 = 155;
     pub const ENQUEUE_KEY_EVENT: u32 = 157;
     pub const ENQUEUE_MOUSE_EVENT: u32 = 158;
@@ -61,15 +74,19 @@ pub mod server {
     pub const STOP_LOADING: u32 = 189;
     pub const COPY_SELECTION: u32 = 192;
     pub const CUT_SELECTION: u32 = 193;
+    pub const PASTE: u32 = 194;
     pub const SELECT_ALL: u32 = 195;
     pub const ZOOM_IN: u32 = 199;
     pub const ZOOM_OUT: u32 = 200;
     pub const RESET_ZOOM: u32 = 201;
+    pub const UPDATE_INTERFACE_COLOR_SCHEME: u32 = 205;
     pub const FIND_IN_PAGE_NEXT_MATCH: u32 = 206;
     pub const FIND_IN_PAGE_PREVIOUS_MATCH: u32 = 207;
     pub const FIND_IN_PAGE_END: u32 = 208;
+    pub const REQUEST_ACCESSIBILITY_TREE: u32 = 210;
     pub const SET_MARKED_TEXT_FROM_INPUT_METHOD: u32 = 218;
     pub const COMMIT_TEXT_FROM_INPUT_METHOD: u32 = 219;
+    pub const TOGGLE_PAGE_MUTE_STATE: u32 = 220;
     pub const DENY_FULLSCREEN_WINDOW: u32 = 225;
 }
 
@@ -105,8 +122,13 @@ pub mod client {
     pub const APP_READ_CLIPBOARD_ITEM: u32 = 107;
     pub const APP_ASK_USER_FOR_DOWNLOAD_PATH: u32 = 109;
     pub const SETTINGS_CHANGED: u32 = 112;
+    pub const WEB_UI_OPENED: u32 = 114;
+    pub const WEB_UI_MESSAGE: u32 = 115;
+    pub const WEB_UI_CLOSED: u32 = 116;
     pub const REFRESH_EXTENSION_MENU: u32 = 117;
     pub const REQUEST_CONTEXT_MENU: u32 = 118;
+    pub const VISITED_PAGE: u32 = 120;
+    pub const VISITED_PAGE_TITLE_CHANGE: u32 = 121;
     pub const FAVICON_CHANGE: u32 = 123;
     pub const REQUEST_BEFORE_UNLOAD: u32 = 124;
     pub const REQUEST_EXTERNAL_URL_CONFIRMATION: u32 = 126;
@@ -140,6 +162,9 @@ pub mod client {
     pub const REQUEST_CONFIRM: u32 = 181;
     pub const REQUEST_PROMPT: u32 = 183;
     pub const REQUEST_AUTHENTICATION: u32 = 186;
+    pub const ACCESSIBILITY_TREE_RECEIVED: u32 = 195;
+    pub const ACCESSIBILITY_TREE_CHANGED: u32 = 196;
+    pub const ACCESSIBILITY_FOCUS_CHANGED: u32 = 197;
     pub const FULLSCREEN_WINDOW: u32 = 203;
     pub const REQUEST_DISPLAY_CAPTURE_CHOICE: u32 = 208;
     pub const REQUEST_PASTE_CONFIRMATION: u32 = 210;

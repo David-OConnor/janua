@@ -1,26 +1,29 @@
 use eframe::egui::{
-    Align2, Checkbox, Color32, Context, Frame, Id, Key, Margin, Modifiers, Panel, Rect, Response,
-    RichText, TextEdit, Ui, pos2, text::CCursorRange, vec2,
+    Align2, Checkbox, Context, Frame, Id, Key, Margin, Modifiers, Panel, Rect, Response, RichText,
+    TextEdit, Ui, pos2, text::CCursorRange, vec2,
 };
 
 use super::{
     Browser, Tab,
-    chrome::{BAR, BLUE, INK, LINE, MUTED, caption},
+    chrome::caption,
     icons::{self, Icon},
 };
-use crate::engine::{Action, CLEAR_DATA, Engine};
+use crate::{
+    engine::{Action, CLEAR_DATA, Engine},
+    ui::theme::palette,
+};
 
 // Leave room for the header and up to four UTF-16 bytes per character on Linux.
 const MAX_QUERY: usize = 16_000;
-const RED: Color32 = Color32::from_rgb(177, 46, 54);
 
 #[derive(Default)]
 pub(super) struct FindBar {
     pub(super) open: bool,
     pub(super) query: String,
     pub(super) result: Option<(u64, u64)>,
+    pub(super) match_case: bool,
+    pub(super) reveal_match: bool,
     focused: bool,
-    match_case: bool,
     selection_request: Option<u64>,
 }
 
@@ -37,9 +40,16 @@ impl FindBar {
     fn field(&mut self, ui: &mut Ui, id: Id, rect: Rect, no_matches: bool) -> Response {
         let focused = ui.memory(|m| m.has_focus(id));
         let (fill, border) = if no_matches {
-            (Color32::from_rgb(255, 239, 240), RED)
+            (palette(ui).error_fill, palette(ui).error)
         } else {
-            (Color32::WHITE, if focused { BLUE } else { LINE })
+            (
+                palette(ui).surface,
+                if focused {
+                    palette(ui).blue
+                } else {
+                    palette(ui).line
+                },
+            )
         };
         let frame = Frame::NONE
             .fill(fill)
@@ -57,7 +67,7 @@ impl FindBar {
                 .id(id)
                 .char_limit(MAX_QUERY)
                 .hint_text("Find in page")
-                .text_color(INK)
+                .text_color(palette(ui).ink)
                 .align(Align2::LEFT_CENTER)
                 .frame(frame),
         );
@@ -65,7 +75,7 @@ impl FindBar {
             ui.painter(),
             rect.left_center() + vec2(15., 0.),
             Icon::Search,
-            MUTED,
+            palette(ui).muted,
             0.78,
         );
 
@@ -88,17 +98,13 @@ impl Tab {
 
         if let (Some(engine), Some(view)) = (engine, self.view) {
             engine.find(view, &self.find.query, self.find.match_case);
-        } else if !self.find.query.is_empty() {
+        } else if !self.is_local_settings() && !self.find.query.is_empty() {
             self.find.result = Some((0, 0));
         }
     }
 }
 
 impl Browser {
-    pub(super) fn settings_search_id() -> Id {
-        Id::unique("search settings")
-    }
-
     pub(super) fn editing_chrome(&self, ctx: &Context) -> bool {
         let tab = &self.tabs[self.active];
 
@@ -112,11 +118,6 @@ impl Browser {
         }
 
         self.focus_address = false;
-        if tab.is_local_settings() {
-            select_text(ctx, Self::settings_search_id(), &self.settings.query);
-            return;
-        }
-
         let selection = match (&mut self.engine, tab.view) {
             (Some(engine), Some(view)) => Some(engine.request_selected_text(view)),
             _ => None,
@@ -151,6 +152,10 @@ impl Browser {
 
     pub(super) fn find_again(&mut self, ctx: &Context, action: Action) {
         let tab = &mut self.tabs[self.active];
+        if !tab.can_find() {
+            return;
+        }
+
         if tab.find.query.is_empty() {
             self.open_find(ctx);
             return;
@@ -168,7 +173,23 @@ impl Browser {
             }
         }
 
-        self.act(ctx, action);
+        if !tab.is_local_settings() {
+            self.act(ctx, action);
+            return;
+        }
+
+        if let Some((index, count)) = tab.find.result
+            && count > 0
+        {
+            let next = if matches!(action, Action::FindPrevious) {
+                (index + count - 1) % count
+            } else {
+                (index + 1) % count
+            };
+            tab.find.result = Some((next, count));
+            tab.find.reveal_match = true;
+            ctx.request_repaint();
+        }
     }
 
     pub(super) fn close_find(&mut self, ctx: &Context) {
@@ -187,7 +208,7 @@ impl Browser {
 
         Panel::bottom("find bar")
             .exact_size(44.)
-            .frame(Frame::NONE.fill(BAR))
+            .frame(Frame::NONE.fill(palette(ui).bar))
             .show_separator_line(false)
             .show(ui, |ui| self.find_controls(ui));
     }
@@ -197,10 +218,16 @@ impl Browser {
         let row = area.shrink2(vec2(12., 7.));
         let at = |x| Rect::from_center_size(pos2(x, row.center().y), vec2(28., 28.));
 
-        let x = row.left() + (row.width() - 304.).clamp(124., 260.);
+        let compact = row.width() < 395.;
+        let x = row.left()
+            + if compact {
+                (row.width() - 220.).max(88.)
+            } else {
+                (row.width() - 304.).clamp(124., 260.)
+            };
         let end = at(row.right() - 12.);
         ui.painter()
-            .hline(area.x_range(), area.top() + 0.5, (1., LINE));
+            .hline(area.x_range(), area.top() + 0.5, (1., palette(ui).line));
 
         let id = self.tabs[self.active].find_id();
         let focused = ui.memory(|m| m.has_focus(id)) && !self.blocked(ui.ctx());
@@ -222,25 +249,44 @@ impl Browser {
         );
         let down = icons::button(ui, at(x + 51.), Icon::Down, "Next match  ·  Enter", enabled);
 
+        let colors = palette(ui);
         let inactive = &mut ui.visuals_mut().widgets.inactive;
-        inactive.bg_fill = Color32::WHITE;
-        inactive.bg_stroke = (1., MUTED).into();
-        inactive.fg_stroke = (1.5, BLUE).into();
-        let case = ui.place(
-            row.with_min_x(x + 76.).with_max_x(x + 173.),
-            Checkbox::new(&mut find.match_case, RichText::new("Match Case").color(INK)),
-        );
+        inactive.bg_fill = colors.surface;
+        inactive.bg_stroke = (1., colors.muted).into();
+        inactive.fg_stroke = (1.5, colors.blue).into();
+        let case_label = if compact { "Aa" } else { "Match Case" };
+        let case = ui
+            .place(
+                row.with_min_x(x + 76.)
+                    .with_max_x(x + if compact { 120. } else { 173. }),
+                Checkbox::new(
+                    &mut find.match_case,
+                    RichText::new(case_label).color(colors.ink),
+                ),
+            )
+            .on_hover_text("Match case");
         let close = icons::button(ui, end, Icon::Close, "Close find bar  ·  Esc", true);
 
         if let Some((index, count)) = find.result {
-            let status = row.with_min_x(x + 187.).with_max_x(end.left() - 6.);
+            let status = row
+                .with_min_x(case.rect.right() + 8.)
+                .with_max_x(end.left() - 6.);
             let label = match count {
                 0 => "No matches".to_owned(),
                 1 => "1 of 1 match".to_owned(),
                 _ if status.width() < 138. => format!("{} of {count}", index + 1),
                 _ => format!("{} of {count} matches", index + 1),
             };
-            caption(ui, status, &label, if no_matches { RED } else { INK });
+            caption(
+                ui,
+                status,
+                &label,
+                if no_matches {
+                    palette(ui).error
+                } else {
+                    palette(ui).ink
+                },
+            );
         }
 
         if up.clicked() || down.clicked() || case.clicked() {

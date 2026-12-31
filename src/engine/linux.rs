@@ -1,4 +1,5 @@
 //! Unix LibIPC frames. File descriptors accompany the first byte of each header.
+//!
 use std::{
     fs::File,
     io::{IoSlice, IoSliceMut, Read, Write},
@@ -103,28 +104,34 @@ impl Channel {
             let mut header = [0; 12];
             let mut space = nix::cmsg_space!([i32; 253]);
             let mut iov = [IoSliceMut::new(&mut header)];
+
             let msg = recvmsg::<()>(
                 self.0.as_raw_fd(),
                 &mut iov,
                 Some(&mut space),
                 MsgFlags::MSG_CMSG_CLOEXEC,
             )?;
+
             for control in msg.cmsgs()? {
                 if let ControlMessageOwned::ScmRights(fds) = control {
                     // recvmsg transfers ownership of these descriptors.
                     handles.extend(fds.into_iter().map(|fd| unsafe { File::from_raw_fd(fd) }));
                 }
             }
+
             ensure!(
                 msg.bytes != 0 && handles.len() <= 16001,
                 "Ladybird socket closed"
             );
+
             let read = msg.bytes;
             self.0.read_exact(&mut header[read..])?;
+
             let mut r = Reader(&header);
             let kind = r.u32()?;
             let len = r.u32()? as usize;
             let count = r.u32()? as usize;
+
             if kind == 1 && len == 0 {
                 continue;
             }
@@ -133,6 +140,7 @@ impl Channel {
                 count == handles.len() && len <= 64 * 1024 * 1024,
                 "Invalid socket frame"
             );
+
             let bytes = if kind == 2 && count != 0 {
                 Mapping::read(&handles.pop().unwrap(), len)?
                     .bytes()

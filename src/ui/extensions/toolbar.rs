@@ -11,9 +11,9 @@ use crate::{
     },
     ui::{
         Browser,
-        chrome::{BLUE, INK},
         icons::{self, Icon},
         menu::menu_style,
+        theme::palette,
     },
 };
 
@@ -33,7 +33,11 @@ fn paint_icon(ui: &Ui, rect: Rect, state: &ActionState) {
             p,
             center,
             Icon::Extensions,
-            if state.enabled { INK } else { Color32::GRAY },
+            if state.enabled {
+                palette(ui).ink
+            } else {
+                Color32::GRAY
+            },
             1.,
         );
     }
@@ -47,7 +51,7 @@ fn paint_icon(ui: &Ui, rect: Rect, state: &ActionState) {
         );
         let badge =
             Align2::RIGHT_BOTTOM.anchor_size(rect.right_bottom(), galley.size() + vec2(4., 1.));
-        p.rect_filled(badge, 3., state.background.unwrap_or(BLUE));
+        p.rect_filled(badge, 3., state.background.unwrap_or(palette(ui).blue));
         p.galley(badge.min + vec2(2., 0.), galley, Color32::WHITE);
     }
 }
@@ -116,7 +120,12 @@ fn menu_action(
 }
 
 impl Browser {
-    pub(in crate::ui) fn extension_toolbar(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+    pub(in crate::ui) fn extension_toolbar(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        stacked: bool,
+    ) -> f32 {
         let at = |x| Rect::from_center_size(pos2(x, area.center().y), vec2(31., 31.));
 
         let ext = &mut self.extensions;
@@ -157,7 +166,7 @@ impl Browser {
             let state = action.state(view);
             if !(action.pinned || action.page_action)
                 || action.page_action && !state.enabled
-                || right < 340.
+                || right - area.left() < if stacked { 146. } else { 340. }
             {
                 continue;
             }
@@ -175,8 +184,7 @@ impl Browser {
                 ext.anchor.x = right;
             }
             if open || hit.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 6., Color32::from_rgb(215, 225, 238));
+                ui.painter().rect_filled(rect, 6., palette(ui).hover);
             }
             paint_icon(ui, rect, state);
             if enabled
@@ -201,7 +209,7 @@ impl Browser {
         }
 
         if manage {
-            self.open_extensions(ui.ctx());
+            self.open_extensions();
         }
 
         right

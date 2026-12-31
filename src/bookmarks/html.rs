@@ -1,3 +1,6 @@
+/// State and logic for managing bookmarks of websites. This is relatively
+/// standard, representing a bookmark system which has been prevalent in web browsers
+/// for decades.
 use std::{cell::RefCell, fmt::Write};
 
 use anyhow::{Result, ensure};
@@ -6,7 +9,7 @@ use html5ever::tokenizer::{
     TokenSinkResult, Tokenizer,
 };
 
-use super::{Bookmark, Bookmarks, Item, MAX_DEPTH};
+use super::{Bookmark, Bookmarks, Dates, Item, MAX_DEPTH};
 use crate::{favicon::Favicon, navigation::saved_url};
 
 #[derive(Default)]
@@ -49,6 +52,15 @@ impl Parser {
                 .find(|attr| &*attr.name.local == key)
                 .map(|attr| attr.value.as_ref())
         };
+        let timestamp = |key| {
+            let time = attribute(key)?.parse::<i64>().ok()?;
+
+            (time > 0 && chrono::DateTime::from_timestamp(time, 0).is_some()).then_some(time)
+        };
+        let dates = Dates {
+            added: timestamp("add_date"),
+            modified: timestamp("last_modified"),
+        };
         let root = self.lists.len() == 1;
         let items = self.lists.last_mut().unwrap();
 
@@ -61,6 +73,8 @@ impl Parser {
             }
 
             items.push(Item::Folder {
+                id: String::new(),
+                dates,
                 title: if title.is_empty() {
                     "Untitled folder"
                 } else {
@@ -71,7 +85,8 @@ impl Parser {
             });
         } else if let Some(url) = attribute("href").and_then(|href| saved_url(href).ok()) {
             items.push(Item::Link(Bookmark {
-                title: if title.is_empty() {
+                dates,
+                name: if title.is_empty() {
                     url.clone()
                 } else {
                     title.to_owned()
@@ -80,6 +95,7 @@ impl Parser {
                 icon: attribute("icon")
                     .and_then(Favicon::from_data_url)
                     .or_else(|| attribute("icon_uri").and_then(Favicon::from_data_url)),
+                ..Default::default()
             }));
             self.imported += 1;
         } else {
@@ -187,24 +203,36 @@ fn escape(text: &str) -> String {
 }
 
 fn write_items(out: &mut String, items: &[Item], depth: usize) {
+    fn write_dates(out: &mut String, dates: Dates) {
+        if let Some(added) = dates.added {
+            write!(out, " ADD_DATE=\"{added}\"").unwrap();
+        }
+        if let Some(modified) = dates.modified {
+            write!(out, " LAST_MODIFIED=\"{modified}\"").unwrap();
+        }
+    }
+
     let indent = "    ".repeat(depth);
 
     for item in items {
         match item {
             Item::Link(link) => {
                 write!(out, "{indent}<DT><A HREF=\"{}\"", escape(&link.url)).unwrap();
+                write_dates(out, link.dates);
                 if let Some(icon) = &link.icon {
                     write!(out, " ICON=\"data:image/png;base64,{}\"", escape(&icon.png)).unwrap();
                 }
-                writeln!(out, ">{}</A>", escape(&link.title)).unwrap();
+                writeln!(out, ">{}</A>", escape(&link.name)).unwrap();
             }
-            Item::Folder { title, children } => {
-                writeln!(
-                    out,
-                    "{indent}<DT><H3>{}</H3>\n{indent}<DL><p>",
-                    escape(title)
-                )
-                .unwrap();
+            Item::Folder {
+                title,
+                children,
+                dates,
+                ..
+            } => {
+                write!(out, "{indent}<DT><H3").unwrap();
+                write_dates(out, *dates);
+                writeln!(out, ">{}</H3>\n{indent}<DL><p>", escape(title)).unwrap();
                 write_items(out, children, depth + 1);
                 writeln!(out, "{indent}</DL><p>").unwrap();
             }

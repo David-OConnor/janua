@@ -5,10 +5,45 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use eframe::egui::ThemePreference;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
 use crate::navigation::SearchSettings;
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub enum TabLayout {
+    #[default]
+    Top,
+    Side,
+    Sidebar,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub enum TabWidth {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub enum SidebarPosition {
+    #[default]
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub interface: ThemePreference,
+    pub websites: ThemePreference,
+    pub layout: TabLayout,
+    pub minimum_tab_width: TabWidth,
+    pub expand_on_hover: bool,
+    pub sidebar_position: SidebarPosition,
+}
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -24,6 +59,8 @@ pub struct BrowsingSettings {
     pub autoscroll: bool,
     pub focus_bookmark_tabs: bool,
     pub focus_link_tabs: bool,
+    pub autocomplete_history: bool,
+    pub history_recency_days: u32,
 }
 
 impl Default for BrowsingSettings {
@@ -33,6 +70,8 @@ impl Default for BrowsingSettings {
             autoscroll: cfg!(windows),
             focus_bookmark_tabs: true,
             focus_link_tabs: false,
+            autocomplete_history: false,
+            history_recency_days: 30,
         }
     }
 }
@@ -43,6 +82,48 @@ pub struct Session {
     // Pinned tabs are saved separately. The active index includes them.
     pub tabs: Vec<String>,
     pub active: usize,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SyncSchedule {
+    pub on_startup: bool,
+    pub interval_minutes: u32,
+    pub bookmark_delay_seconds: u32,
+}
+
+impl Default for SyncSchedule {
+    fn default() -> Self {
+        Self {
+            on_startup: true,
+            interval_minutes: 15,
+            bookmark_delay_seconds: 60,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub enum AutoLock {
+    #[default]
+    Session,
+    Idle,
+    Never,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PasswordSettings {
+    pub auto_lock: AutoLock,
+    pub idle_minutes: u32,
+}
+
+impl Default for PasswordSettings {
+    fn default() -> Self {
+        Self {
+            auto_lock: AutoLock::Session,
+            idle_minutes: 5,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -78,6 +159,8 @@ fn read_bookmarks_bar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Bookmark
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub appearance: Appearance,
+    pub sidebar_collapsed: bool,
     #[serde(alias = "hide_bookmarks_bar", deserialize_with = "read_bookmarks_bar")]
     pub bookmarks_bar: BookmarksBar,
     pub pinned_tabs: Vec<String>,
@@ -87,13 +170,16 @@ pub struct Preferences {
     pub browsing: BrowsingSettings,
     pub search: SearchSettings,
     pub memory: MemorySettings,
+    pub passwords: PasswordSettings,
+    pub sync_schedule: SyncSchedule,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub developer_extensions: Vec<DeveloperExtension>,
 }
 
 pub struct Store<T> {
     path: PathBuf,
-    writable: bool,
+    pub writable: bool,
+    pub generation: u64,
     pub data: T,
 }
 
@@ -113,6 +199,7 @@ impl<T: Default + DeserializeOwned + Serialize> Store<T> {
         let store = Self {
             path,
             writable: result.is_ok(),
+            generation: 0,
             data: result.unwrap_or_default(),
         };
 
@@ -128,6 +215,7 @@ impl<T: Default + DeserializeOwned + Serialize> Store<T> {
 
         write_atomic(&self.path, &serde_json::to_vec_pretty(&data)?)?;
         self.data = data;
+        self.generation += 1;
 
         Ok(())
     }

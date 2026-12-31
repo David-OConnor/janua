@@ -1,15 +1,19 @@
 use std::{cmp::Reverse, path::PathBuf, time::Instant};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, CursorIcon, FontId, Frame, Layout, RichText,
-    ScrollArea, Sense, TextEdit, Ui, UiBuilder, vec2,
+    self, Align, Align2, ComboBox, CursorIcon, FontId, Frame, Layout, RichText, ScrollArea, Sense,
+    TextEdit, Ui, UiBuilder, vec2,
 };
 use zeroize::Zeroizing;
 
-use super::{BLUE, Copied, INK, Icon, LINE, MUTED, Transfer, button, field, icons, input, primary};
-use crate::passwords::{Entry, Login, Vault, generate, primary_password_hint};
+use super::{Copied, Icon, SettingsText, Transfer, button, enter, field, icons, input, primary};
+use crate::{
+    passwords::{Entry, Login, Vault, generate, primary_password_hint},
+    profile::{AutoLock, PasswordSettings, Preferences, Store},
+    ui::theme::palette,
+};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Sort {
@@ -33,6 +37,11 @@ impl Sort {
     }
 }
 
+pub(super) enum Action {
+    Lock,
+    Open(String),
+}
+
 pub(super) enum Panel {
     Details,
     Edit(Option<i64>),
@@ -43,6 +52,7 @@ pub(super) enum Panel {
 
 pub(super) struct Manager {
     pub(super) vault: Vault,
+    pub(super) activity: Instant,
     pub(super) transfer: Option<Transfer>,
     pub(super) copied: Option<Copied>,
     pub(super) reveal: bool,
@@ -55,6 +65,7 @@ pub(super) struct Manager {
     selected: Option<usize>,
     entry: Entry,
     panel: Panel,
+    pending_auto_lock: Option<PasswordSettings>,
     narrow_details: bool,
     current: Zeroizing<String>,
     new_key: Zeroizing<String>,
@@ -65,6 +76,7 @@ impl Manager {
     pub(super) fn new(vault: Vault) -> Result<Self> {
         let mut manager = Self {
             vault,
+            activity: Instant::now(),
             transfer: None,
             copied: None,
             reveal: false,
@@ -77,6 +89,7 @@ impl Manager {
             selected: None,
             entry: Entry::default(),
             panel: Panel::Details,
+            pending_auto_lock: None,
             narrow_details: false,
             current: Zeroizing::default(),
             new_key: Zeroizing::default(),
@@ -89,12 +102,17 @@ impl Manager {
 
     pub(super) fn switch(&mut self, panel: Panel) {
         self.panel = panel;
+        self.pending_auto_lock = None;
         self.reveal = false;
         self.message = None;
         self.error = None;
         self.current = Zeroizing::default();
         self.new_key = Zeroizing::default();
         self.confirm = Zeroizing::default();
+    }
+
+    fn browsing(&self) -> bool {
+        matches!(self.panel, Panel::Details) && self.pending_auto_lock.is_none()
     }
 
     pub(super) fn notice(&mut self, text: impl Into<String>) {
@@ -140,7 +158,7 @@ impl Manager {
     }
 
     pub(super) fn refresh_site_login(&mut self, id: i64) -> Result<()> {
-        if matches!(self.panel, Panel::Details) {
+        if self.browsing() {
             self.query.clear();
 
             return self.reload(Some(id));
@@ -205,117 +223,154 @@ impl Manager {
         }
     }
 
-    pub(super) fn header(&mut self, ui: &mut Ui) -> bool {
-        let mut lock = false;
+    fn toolbar(&mut self, ui: &mut Ui) -> bool {
+        ui.horizontal_wrapped(|ui| {
+            if ui.available_width() < 320. {
+                ui.spacing_mut().button_padding.x = 6.;
+            }
+
+            let lock = button(ui, "Lock");
+            if !self.browsing() {
+                ui.disable();
+            }
+
+            if button(ui, "Change primary password") {
+                self.switch(Panel::ChangeKey);
+            }
+
+            if ui.available_size_before_wrap().x < 312. {
+                ui.end_row();
+            }
+
+            if button(ui, "Back up passwords…") {
+                self.transfer = Some(Transfer::Backup);
+            }
+            if button(ui, "Restore from backup…") {
+                self.transfer = Some(Transfer::Restore);
+            }
+
+            lock
+        })
+        .inner
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        prefs: &mut Store<Preferences>,
+        private: bool,
+    ) -> Option<Action> {
         Frame::new()
             .inner_margin(egui::Margin::symmetric(16, 10))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Passwords").size(20.).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        lock = button(ui, "Lock");
-                        let browsing = matches!(self.panel, Panel::Details);
-                        ui.add_enabled_ui(browsing, |ui| {
-                            ui.menu_button("More", |ui| {
-                                if ui.button("Change primary password").clicked() {
-                                    self.switch(Panel::ChangeKey);
-                                    ui.close();
-                                }
-                                if ui.button("Back up passwords…").clicked() {
-                                    self.transfer = Some(Transfer::Backup);
-                                    ui.close();
-                                }
-                                if ui.button("Restore from backup…").clicked() {
-                                    self.transfer = Some(Transfer::Restore);
-                                    ui.close();
-                                }
-                            });
-                        });
-                    });
-                });
+                ui.searchable_label(RichText::new("Passwords").size(20.).strong());
             });
 
-        lock
-    }
-
-    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<String> {
         let area = ui.available_rect_before_wrap();
         let narrow = area.width() < 620.;
         let list_only = narrow && !self.narrow_details && matches!(self.panel, Panel::Details);
-        let split = area.left() + (area.width() * 0.34).clamp(264., 332.);
-        ui.painter().hline(area.x_range(), area.top(), (1., LINE));
+        ui.painter()
+            .hline(area.x_range(), area.top(), (1., palette(ui).line));
 
-        if !narrow || list_only {
-            let rect = if narrow { area } else { area.with_max_x(split) };
+        let rect = if narrow {
+            area
+        } else {
+            let split = area.left() + (area.width() * 0.34).clamp(264., 332.);
+            let rect = area.with_max_x(split);
             ui.painter()
-                .rect_filled(rect.shrink(1.), 0., Color32::WHITE);
-            ui.painter().vline(rect.right(), rect.y_range(), (1., LINE));
+                .rect_filled(rect.shrink(1.), 0., palette(ui).surface);
+            ui.painter()
+                .vline(rect.right(), rect.y_range(), (1., palette(ui).line));
             let mut list = ui.new_child(
                 UiBuilder::new()
                     .id_salt("accounts")
                     .max_rect(rect.shrink(10.)),
             );
-            if !matches!(self.panel, Panel::Details) {
+            if !self.browsing() {
                 list.disable();
             }
-            if let Err(err) = self.list(&mut list, list_only) {
+            if let Err(err) = self.list(&mut list) {
                 self.error = Some(err.to_string());
             }
-        }
-        if list_only {
-            return None;
-        }
 
-        let rect = if narrow { area } else { area.with_min_x(split) };
+            area.with_min_x(split)
+        };
+
         let inset = if rect.width() < 450. { 14. } else { 30. };
         let mut detail = ui.new_child(
             UiBuilder::new()
                 .id_salt("password_detail")
                 .max_rect(rect.shrink2(vec2(inset, 12.))),
         );
-        let mut url = None;
+        let selected = self.selected.filter(|_| !list_only);
+
         ScrollArea::vertical()
-            .id_salt((self.selected, std::mem::discriminant(&self.panel)))
+            .id_salt((list_only, selected, std::mem::discriminant(&self.panel)))
             .show(&mut detail, |ui| {
                 ui.set_max_width(ui.available_width().min(600.));
-                if narrow
-                    && matches!(self.panel, Panel::Details)
-                    && ui.link("‹  All passwords").clicked()
-                {
-                    self.narrow_details = false;
-                    self.reveal = false;
+                if self.toolbar(ui) {
+                    return Some(Action::Lock);
                 }
 
+                let details = matches!(self.panel, Panel::Details);
+                if details {
+                    ui.add_space(6.);
+                    if let Err(err) = self.auto_lock(ui, prefs, private) {
+                        self.error = Some(err.to_string());
+                    }
+
+                    self.status(ui);
+                    if self.pending_auto_lock.is_some() {
+                        ui.disable();
+                    }
+                }
+
+                ui.separator();
+                let mut action = None;
                 let result = match self.panel {
-                    Panel::Details => self.details(ui, &mut url),
+                    Panel::Details if list_only => self.list(ui),
+                    Panel::Details => {
+                        if narrow && ui.link(ui.searchable_text("‹  All passwords")).clicked() {
+                            self.narrow_details = false;
+                            self.reveal = false;
+                        }
+
+                        self.details(ui, &mut action)
+                    }
                     Panel::Edit(id) => self.edit(ui, id),
                     Panel::Remove => self.remove(ui),
-                    Panel::ChangeKey | Panel::Restore(_) => self.keys(ui),
+                    Panel::ChangeKey | Panel::Restore(_) => self.keys(
+                        ui,
+                        !private && prefs.data.passwords.auto_lock == AutoLock::Never,
+                    ),
                 };
                 if let Err(err) = result {
                     self.error = Some(err.to_string());
                 }
-                self.status(ui);
-            });
+                if !details {
+                    self.status(ui);
+                }
 
-        url
+                action
+            })
+            .inner
     }
 
     fn status(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.searchable_label(RichText::new(error).color(ui.visuals().error_fg_color));
         } else if matches!(self.panel, Panel::ChangeKey) {
-            ui.colored_label(MUTED, primary_password_hint());
+            ui.searchable_label(RichText::new(primary_password_hint()).color(palette(ui).muted));
         } else if let Some((when, message)) = &self.message {
             let duration = std::time::Duration::from_secs(4).saturating_sub(when.elapsed());
             if !duration.is_zero() {
                 ui.ctx().request_repaint_after(duration);
-                ui.colored_label(BLUE, message);
+                ui.searchable_label(RichText::new(message).color(palette(ui).blue));
             }
         }
     }
 
-    fn list(&mut self, ui: &mut Ui, list_only: bool) -> Result<()> {
+    fn list(&mut self, ui: &mut Ui) -> Result<()> {
         let mut changed = false;
         ui.horizontal(|ui| {
             let width = ui.available_width() - 40. - ui.spacing().item_spacing.x;
@@ -333,17 +388,17 @@ impl Manager {
                 ui.painter(),
                 search.rect.left_center() + vec2(15., 0.),
                 Icon::Search,
-                MUTED,
+                palette(ui).muted,
                 0.74,
             );
             changed = search.changed();
 
             if ui
                 .add(
-                    egui::Button::new(RichText::new("+").size(16.).color(BLUE))
+                    egui::Button::new(RichText::new("+").size(16.).color(palette(ui).blue))
                         .min_size(vec2(40., 29.))
                         .corner_radius(18.)
-                        .stroke((1., BLUE)),
+                        .stroke((1., palette(ui).blue)),
                 )
                 .on_hover_text("Add a password")
                 .clicked()
@@ -356,9 +411,9 @@ impl Manager {
 
         let old_sort = self.sort;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sort by").color(MUTED).size(12.));
+            ui.searchable_label(RichText::new("Sort by").color(palette(ui).muted).size(12.));
             ComboBox::from_id_salt("sort_logins")
-                .selected_text(self.sort.label())
+                .selected_text(ui.searchable_text(self.sort.label()))
                 .width(110.)
                 .show_ui(ui, |ui| {
                     for sort in [
@@ -380,9 +435,9 @@ impl Manager {
                 } else {
                     "passwords"
                 };
-                ui.label(
+                ui.searchable_label(
                     RichText::new(format!("{count} {label}"))
-                        .color(MUTED)
+                        .color(palette(ui).muted)
                         .size(12.),
                 );
             });
@@ -395,12 +450,8 @@ impl Manager {
         }
 
         ui.separator();
-        if list_only {
-            self.status(ui);
-        }
-
         if self.filtered.is_empty() {
-            ui.weak(if self.logins.is_empty() {
+            ui.searchable_weak(if self.logins.is_empty() {
                 "No saved passwords yet."
             } else {
                 "No matching passwords."
@@ -429,15 +480,17 @@ impl Manager {
         Ok(())
     }
 
-    fn details(&mut self, ui: &mut Ui, url: &mut Option<String>) -> Result<()> {
+    fn details(&mut self, ui: &mut Ui, action: &mut Option<Action>) -> Result<()> {
         let Some(index) = self.selected else {
             ui.add_space(24.);
             if self.logins.is_empty() {
-                ui.heading("Save your first password");
-                ui.label("Use + to add a website or application, or restore an encrypted backup from More.");
+                ui.searchable_label(RichText::new("Save your first password").heading());
+                ui.searchable_label(
+                    "Use + to add a website or application, or restore an encrypted backup.",
+                );
             } else {
-                ui.heading("No matches");
-                ui.label("Try another name, website or username.");
+                ui.searchable_label(RichText::new("No matches").heading());
+                ui.searchable_label("Try another name, website or username.");
             }
 
             return Ok(());
@@ -454,8 +507,8 @@ impl Manager {
                 } else {
                     Icon::Globe
                 };
-                icons::draw(ui.painter(), rect.center(), icon, BLUE, 1.18);
-                ui.label(RichText::new(login.title()).strong().size(20.));
+                icons::draw(ui.painter(), rect.center(), icon, palette(ui).blue, 1.18);
+                ui.searchable_label(RichText::new(login.title()).strong().size(20.));
                 align_action(ui, 330.);
 
                 (button(ui, "Edit"), button(ui, "Remove"))
@@ -472,8 +525,8 @@ impl Manager {
 
         if !login.origin.is_empty() {
             caption(ui, "Website address");
-            if ui.link(&login.origin).clicked() {
-                *url = Some(login.origin.clone());
+            if ui.link(ui.searchable_text(&login.origin)).clicked() {
+                *action = Some(Action::Open(login.origin.clone()));
             }
         }
 
@@ -481,11 +534,11 @@ impl Manager {
         let copied_name = ui
             .horizontal_wrapped(|ui| {
                 if login.username.is_empty() {
-                    ui.weak("(no username)");
+                    ui.searchable_weak("(no username)");
                     return false;
                 }
 
-                ui.label(RichText::new(&login.username).size(15.));
+                ui.searchable_label(RichText::new(&login.username).size(15.));
                 align_action(ui, 246.);
 
                 button(ui, "Copy")
@@ -522,7 +575,7 @@ impl Manager {
 
         if !self.entry.notes.is_empty() {
             caption(ui, "Notes");
-            ui.label(self.entry.notes.as_str());
+            ui.searchable_label(self.entry.notes.as_str());
         }
 
         ui.add_space(22.);
@@ -532,17 +585,21 @@ impl Manager {
     }
 
     fn edit(&mut self, ui: &mut Ui, id: Option<i64>) -> Result<()> {
-        ui.heading(if id.is_some() {
+        let title = if id.is_some() {
             "Edit password"
         } else {
             "Add a password"
-        });
-        ui.label(RichText::new("Enter a website, an application name, or both.").color(MUTED));
+        };
+        ui.searchable_label(RichText::new(title).heading());
+        ui.searchable_label(
+            RichText::new("Enter a website, an application name, or both.")
+                .color(palette(ui).muted),
+        );
 
         field(ui, "Website address", &mut self.entry.origin, false);
-        ui.label(
+        ui.searchable_label(
             RichText::new("Only the scheme, host and port are saved.")
-                .color(MUTED)
+                .color(palette(ui).muted)
                 .size(12.),
         );
         field(ui, "Name", &mut self.entry.name, false);
@@ -564,7 +621,7 @@ impl Manager {
             self.copy_password()?;
         }
 
-        ui.strong("Notes");
+        ui.searchable_label(RichText::new("Notes").strong());
         let notes = TextEdit::multiline(&mut *self.entry.notes)
             .desired_width(f32::INFINITY)
             .desired_rows(3)
@@ -587,10 +644,10 @@ impl Manager {
 
     fn remove(&mut self, ui: &mut Ui) -> Result<()> {
         let login = &self.logins[self.selected.unwrap()];
-        ui.heading("Remove this password?");
-        ui.label(login.title());
-        ui.label(&login.username);
-        ui.label("This permanently removes the saved login from this device.");
+        ui.searchable_label(RichText::new("Remove this password?").heading());
+        ui.searchable_label(login.title());
+        ui.searchable_label(&login.username);
+        ui.searchable_label("This permanently removes the saved login from this device.");
 
         let (remove, cancel) = actions(ui, "Remove");
         if remove {
@@ -605,17 +662,146 @@ impl Manager {
         Ok(())
     }
 
-    fn keys(&mut self, ui: &mut Ui) -> Result<()> {
+    fn auto_lock(
+        &mut self,
+        ui: &mut Ui,
+        prefs: &mut Store<Preferences>,
+        private: bool,
+    ) -> Result<()> {
+        let previous = self.pending_auto_lock.unwrap_or(prefs.data.passwords);
+        let mut settings = previous;
+        let spacing = ui.spacing().item_spacing.x;
+        let mut options = |ui: &mut Ui| {
+            ui.radio_value(
+                &mut settings.auto_lock,
+                AutoLock::Session,
+                ui.searchable_text("When Janua closes"),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+                ui.radio_value(
+                    &mut settings.auto_lock,
+                    AutoLock::Idle,
+                    ui.searchable_text("After"),
+                );
+                ui.add_enabled(
+                    settings.auto_lock == AutoLock::Idle,
+                    egui::DragValue::new(&mut settings.idle_minutes).range(1..=u32::MAX),
+                );
+                ui.searchable_label(if settings.idle_minutes == 1 {
+                    "minute of inactivity"
+                } else {
+                    "minutes of inactivity"
+                });
+            });
+
+            if private {
+                ui.disable();
+            }
+
+            ui.radio_value(
+                &mut settings.auto_lock,
+                AutoLock::Never,
+                ui.searchable_text("Never on this device"),
+            );
+        };
+
+        ui.searchable_label(RichText::new("Auto-lock passwords").heading());
+        if ui.available_width() >= 550. {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.;
+                options(ui);
+            });
+        } else {
+            ui.vertical(options);
+        }
+
+        if previous != settings {
+            self.switch(Panel::Details);
+            self.pending_auto_lock = (settings != prefs.data.passwords).then_some(settings);
+        }
+
+        let remembered = prefs.data.passwords.auto_lock == AutoLock::Never;
+        let mut submit = false;
+        if private {
+            ui.searchable_weak("Automatic unlock is unavailable in private windows.");
+        } else if settings.auto_lock == AutoLock::Never {
+            ui.searchable_label("Anyone using your computer account can access saved logins after Janua restarts. Lock removes the saved key until you unlock again.");
+            if !remembered {
+                let confirm = field(ui, "Confirm primary password", &mut self.current, true);
+                if confirm.changed() {
+                    self.error = None;
+                }
+
+                submit = enter(ui, &confirm);
+            }
+        } else if settings.auto_lock == AutoLock::Idle {
+            ui.searchable_weak("Using Passwords or a website login prompt restarts the timer.");
+        }
+
+        if self.pending_auto_lock.is_none() {
+            return Ok(());
+        }
+
+        let (save, cancel) = actions(ui, "Save");
+        if cancel {
+            self.switch(Panel::Details);
+        } else if save || submit {
+            self.save_auto_lock(prefs, settings)?;
+        }
+
+        Ok(())
+    }
+
+    fn save_auto_lock(
+        &mut self,
+        prefs: &mut Store<Preferences>,
+        settings: PasswordSettings,
+    ) -> Result<()> {
+        let remembered = prefs.data.passwords.auto_lock == AutoLock::Never;
+        let enable = settings.auto_lock == AutoLock::Never && !remembered;
+        if enable {
+            self.vault.remember(&self.current)?;
+        }
+
+        let mut next = prefs.data.clone();
+        next.passwords = settings;
+        if let Err(err) = prefs.save(next) {
+            if enable {
+                self.vault
+                    .forget()
+                    .context("Could not save settings or remove the new unlock key.")?;
+            }
+
+            return Err(err);
+        }
+
+        self.activity = Instant::now();
+        self.switch(Panel::Details);
+        if remembered && settings.auto_lock != AutoLock::Never {
+            self.vault.forget().context(
+                "Automatic unlock is off. Could not remove the key from the system keyring.",
+            )?;
+        }
+
+        self.notice("Auto-lock updated.");
+
+        Ok(())
+    }
+
+    fn keys(&mut self, ui: &mut Ui, remember: bool) -> Result<()> {
         let label = if let Panel::Restore(path) = &self.panel {
-            ui.heading("Restore passwords");
-            ui.label(path.display().to_string());
-            ui.label("Add missing accounts. Existing accounts keep their current passwords.");
+            ui.searchable_label(RichText::new("Restore passwords").heading());
+            ui.searchable_label(path.display().to_string());
+            ui.searchable_label(
+                "Add missing accounts. Existing accounts keep their current passwords.",
+            );
             field(ui, "Backup's primary password", &mut self.current, true);
 
             "Restore"
         } else {
-            ui.heading("Change primary password");
-            ui.label("Existing backups keep their original password.");
+            ui.searchable_label(RichText::new("Change primary password").heading());
+            ui.searchable_label("Existing backups keep their original password.");
             let current = field(ui, "Current primary password", &mut self.current, true);
             let new = field(ui, "New primary password", &mut self.new_key, true);
             let confirm = field(ui, "Confirm new password", &mut self.confirm, true);
@@ -638,7 +824,16 @@ impl Manager {
             } else {
                 ensure!(self.new_key == self.confirm, "The passwords don't match.");
                 self.vault.change_key(&self.current, &self.new_key)?;
+                let updated = !remember || self.vault.remember(&self.new_key).is_ok();
                 self.switch(Panel::Details);
+                if !updated {
+                    let _ = self.vault.forget();
+
+                    anyhow::bail!(
+                        "Primary password changed. Could not update the saved unlock key."
+                    );
+                }
+
                 self.notice("Primary password changed.");
             }
         }
@@ -649,7 +844,7 @@ impl Manager {
 
 fn caption(ui: &mut Ui, label: &str) {
     ui.add_space(21.);
-    ui.label(RichText::new(label).size(14.).color(INK));
+    ui.searchable_label(RichText::new(label).size(14.).color(palette(ui).ink));
 }
 
 fn align_action(ui: &mut Ui, offset: f32) {
@@ -666,11 +861,14 @@ fn password_field(ui: &mut Ui, value: &mut String, reveal: bool) {
 
     // Keep the password input's clipboard and IME behavior while showing its text.
     let mut layout = |ui: &Ui, buf: &dyn egui::TextBuffer, _: f32| {
-        ui.painter()
-            .layout_no_wrap(buf.as_str().to_owned(), FontId::monospace(14.), INK)
+        ui.painter().layout_no_wrap(
+            buf.as_str().to_owned(),
+            FontId::monospace(14.),
+            palette(ui).ink,
+        )
     };
 
-    ui.strong("Password");
+    ui.searchable_label(RichText::new("Password").strong());
     let edit = TextEdit::singleline(value)
         .id_salt("Password")
         .desired_width(f32::INFINITY)
@@ -712,7 +910,7 @@ fn timeline(ui: &mut Ui, login: &Login) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::hover());
     let y = rect.top() + 5.;
     let p = ui.painter();
-    p.hline(rect.x_range(), y, (1.5, LINE));
+    p.hline(rect.x_range(), y, (1.5, palette(ui).line));
     for (i, &(label, time)) in dates.iter().enumerate() {
         let Some(date) = DateTime::from_timestamp(time, 0) else {
             continue;
@@ -721,20 +919,20 @@ fn timeline(ui: &mut Ui, login: &Login) {
         let x = rect.left() + rect.width() * (i as f32 + 0.5) / dates.len() as f32;
         let dot = egui::pos2(x, y);
         let text = date.with_timezone(&Local).format("%b %-d, %Y").to_string();
-        p.circle(dot, 4.5, Color32::WHITE, (1.5, BLUE));
+        p.circle(dot, 4.5, palette(ui).surface, (1.5, palette(ui).blue));
         p.text(
             dot + vec2(0., 14.),
             Align2::CENTER_TOP,
             text,
             FontId::proportional(12.),
-            INK,
+            palette(ui).ink,
         );
         p.text(
             dot + vec2(0., 31.),
             Align2::CENTER_TOP,
             label,
             FontId::proportional(12.),
-            MUTED,
+            palette(ui).muted,
         );
     }
 }
@@ -743,9 +941,9 @@ fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
     let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
     if selected || hit.hovered() {
         let color = if selected {
-            Color32::from_rgb(220, 234, 252)
+            palette(ui).selected
         } else {
-            Color32::from_rgb(240, 245, 251)
+            palette(ui).bar
         };
         ui.painter().rect_filled(rect, 7., color);
     }
@@ -758,7 +956,7 @@ fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
         ui.painter(),
         rect.left_center() + vec2(17., 0.),
         icon,
-        BLUE,
+        palette(ui).blue,
         0.9,
     );
     let text = ui.painter().with_clip_rect(rect.shrink(4.));
@@ -767,7 +965,10 @@ fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
     } else {
         &login.username
     };
-    for (label, offset, size, color) in [(login.title(), -9., 14., INK), (user, 9., 12., MUTED)] {
+    for (label, offset, size, color) in [
+        (login.title(), -9., 14., palette(ui).ink),
+        (user, 9., 12., palette(ui).muted),
+    ] {
         text.text(
             rect.left_center() + vec2(35., offset),
             Align2::LEFT_CENTER,

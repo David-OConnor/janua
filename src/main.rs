@@ -3,9 +3,11 @@
 mod bookmarks;
 mod engine;
 mod favicon;
+mod history;
 mod navigation;
 mod passwords;
 mod profile;
+mod sync;
 mod ui;
 
 use std::{env, error::Error, fs, path};
@@ -24,6 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(flag) if flag == "--private" => (args.next(), Some(tempfile::tempdir()?)),
         url => (url, None),
     };
+
     let private = temporary.is_some();
     let profile = match (&temporary, env::var_os("JANUA_PROFILE")) {
         (Some(dir), _) => dir.path().to_owned(),
@@ -32,19 +35,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("No local data directory")?
             .join("Janua"),
     };
+
     fs::create_dir_all(&profile)?;
 
     let img = image::load_from_memory(include_bytes!("../resources/icon.png"))
         .expect("Invalid Janua icon")
         .thumbnail(128, 128)
         .into_rgba8();
+
     let icon = IconData {
         width: img.width(),
         height: img.height(),
         rgba: img.into_raw(),
     };
+
     let logo =
         ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon)
@@ -60,8 +67,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         options,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
-            ctx.set_visuals(egui::Visuals::light());
-            ctx.options_mut(|options| options.zoom_with_keyboard = false);
+            ctx.options_mut(|options| {
+                options.zoom_with_keyboard = false;
+                options.fallback_theme = egui::Theme::Light;
+            });
+            ctx.all_styles_mut(|style| {
+                style.spacing.scroll = egui::style::ScrollStyle::solid();
+                style.spacing.scroll.foreground_color = true;
+            });
             let icon = ctx.load_texture("janua", logo, TextureOptions::LINEAR);
             let app = ui::Browser::new(ctx, profile, icon, url, private);
 

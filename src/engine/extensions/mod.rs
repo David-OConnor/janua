@@ -16,7 +16,6 @@ use super::{
 pub enum Event {
     ChooseFile,
     Prompt(Prompt),
-    Cancel(u64),
     Actions(Vec<Action>),
     Shortcuts(Vec<String>),
     OpenPopup {
@@ -41,6 +40,7 @@ pub enum Event {
     },
     Window(u64, WindowRequest),
     ContextMenu(menus::ContextMenu),
+    MenuWord(u64, u64, String),
     MenuItems(u64, Vec<menus::Menu>),
     RefreshMenu(u64, u64, menus::Menu),
 }
@@ -164,7 +164,7 @@ pub struct Prompt {
     pub unsigned: bool,
     pub accept: &'static str,
     pub deny: &'static str,
-    pub manager: Option<u64>,
+    pub confirm_view: Option<u64>,
 }
 
 impl Prompt {
@@ -204,13 +204,13 @@ impl Prompt {
                 "Add"
             },
             deny: "Cancel",
-            manager: None,
+            confirm_view: None,
         })
     }
 
     pub(super) fn removal(request: u64, mut r: Reader) -> Result<Self> {
         let view = r.u64()?;
-        // The manager has an opaque origin. Skip its nonce and empty host and port.
+        // Internal pages have an opaque origin.
         ensure!(r.u8()? == 1 && r.u32()? == 16, "Expected opaque origin");
         r.take(16)?;
         ensure!(r.take(2)? == [0, 0], "Unexpected origin");
@@ -221,7 +221,7 @@ impl Prompt {
             request,
             reply: client::REQUEST_CONFIRM + 1,
             title,
-            manager: Some(view),
+            confirm_view: Some(view),
             accept: "Remove",
             deny: "Cancel",
             ..Self::default()
@@ -446,13 +446,21 @@ impl Engine {
     }
 
     pub(super) fn extension_event(
-        &self,
+        &mut self,
         id: u32,
         request: u64,
         mut r: Reader,
         handles: &[Attachment],
         ctx: &Context,
     ) -> Result<Event> {
+        // The Hub reads the package before asking for approval or reporting an error.
+        if matches!(
+            id,
+            client::EXTENSION_INSTALL_PROMPT | client::EXTENSION_NOTICE
+        ) {
+            self.pending_xpi = None;
+        }
+
         let event = match id {
             client::EXTENSION_SHORTCUTS_CHANGED => Event::Shortcuts(strings(&mut r)?),
             client::EXTENSION_ACTIONS_CHANGED => Event::Actions(actions(&mut r, handles, ctx)?),
@@ -501,6 +509,22 @@ impl Engine {
         let mut data = header(SERVER, server::INSTALL_EXTENSION_FROM_FILE, 0);
         data.put(path);
         self.send(data);
+    }
+
+    pub fn install_downloaded_extension(&mut self, file: tempfile::TempPath) -> Result<()> {
+        ensure!(
+            self.pending_xpi.is_none(),
+            "Another extension is being checked."
+        );
+
+        let Some(path) = file.to_str() else {
+            anyhow::bail!("The extension path must be valid UTF-8.");
+        };
+
+        self.install_extension(path);
+        self.pending_xpi = Some(file);
+
+        Ok(())
     }
 
     pub fn answer_extension(&self, prompt: &Prompt, accepted: bool) {

@@ -1,11 +1,11 @@
 use anyhow::{Result, ensure};
-use eframe::egui::{Rect, pos2, vec2};
+use eframe::egui::{Context, Rect, Theme, ThemePreference, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Engine,
+    Engine, Outgoing,
     messages::{client, server},
-    wire::{CLIENT, Reader, SERVER, Wire, header},
+    wire::{self, CLIENT, Reader, SERVER, Wire, header},
 };
 use crate::profile::Preferences;
 
@@ -89,12 +89,62 @@ impl Engine {
     }
 
     pub fn set_settings(&mut self, prefs: &Preferences) {
+        self.website_theme = prefs.appearance.websites;
         self.update_settings(serde_json::json!({
+            "appearance": {
+                "interfaceTheme": prefs.appearance.interface.name(),
+                "websiteColorScheme": self.website_theme.name(),
+                "alwaysShowScrollbars": true,
+            },
             "tabs": prefs.memory,
             "languages": prefs.browsing.languages,
             "browsingBehavior": { "enableAutoscroll": prefs.browsing.autoscroll },
         }));
         self.set_unloading(prefs.memory.discard_hidden_tabs_after_minutes != 0);
+    }
+
+    pub fn websites_dark(&self) -> bool {
+        match self.website_theme {
+            ThemePreference::System => self.system_dark,
+            ThemePreference::Light => false,
+            ThemePreference::Dark => true,
+        }
+    }
+
+    pub fn update_theme(&mut self, ctx: &Context) {
+        let interface_dark = ctx.theme() == Theme::Dark;
+        if self.interface_dark != interface_dark {
+            self.interface_dark = interface_dark;
+            let mut data = header(SERVER, server::UI_INFO_CHANGED, 0);
+            data.extend(wire::ui_info(interface_dark));
+            self.send(data);
+            for &view in self.surfaces.keys() {
+                self.view(server::UPDATE_INTERFACE_COLOR_SCHEME, view, |_| {});
+            }
+        }
+
+        let system_dark = ctx.system_theme() == Some(Theme::Dark);
+        if self.system_dark == system_dark {
+            return;
+        }
+
+        self.system_dark = system_dark;
+        for &view in self.surfaces.keys() {
+            let theme = wire::theme(system_dark);
+            let mut data = header(SERVER, server::SET_SYSTEM_THEME, 0);
+            data.put(view);
+            data.put(true);
+            data.put(theme.len() as u64);
+            let _ = self.tx.send(Outgoing {
+                data,
+                theme: Some(theme),
+            });
+            self.view(
+                server::SET_PAGE_BACKGROUND_COLOR_TO_SYSTEM_CANVAS,
+                view,
+                |b| b.put(system_dark),
+            );
+        }
     }
 
     // The Hub persists these settings and sends a snapshot even for an unchanged startup update.

@@ -1,10 +1,16 @@
-//! Ladybird 2026.53.0 UI endpoint.
+//! This module establishes a connection at runtime between our program, and Ladybird's
+//! libraries. It is the central interface.
+
+mod clipboard;
 mod downloads;
 pub mod extensions;
+mod history;
 mod input;
 pub mod logins;
+mod lookup;
 mod memory;
 mod messages;
+pub mod permissions;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
@@ -16,7 +22,7 @@ mod surface;
 mod wire;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     env,
     path::{Path, PathBuf},
     process::Command,
@@ -25,9 +31,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+pub use clipboard::PasteMode;
 pub use downloads::{Download, DownloadStatus};
 use eframe::egui::{self, CursorIcon};
 use extensions::menus::{ContextMenu, Menu};
+pub use history::HistoryQuery;
 pub use input::Input;
 pub use memory::Discarded;
 use messages::{client, server};
@@ -56,6 +64,7 @@ pub enum Event {
     },
     Activate(u64),
     Close(u64),
+    UnloadReady(u64),
     Discard(u64, u64),
     Discarded(u64, Discarded),
     RestoreFailed(u64),
@@ -64,7 +73,26 @@ pub enum Event {
     Loading(u64, bool),
     Find(u64, u64, Option<u64>),
     SelectedText(u64, String),
-    History(u64, bool, bool),
+    State {
+        view: u64,
+        back: bool,
+        forward: bool,
+        muted: bool,
+        media: permissions::Site,
+    },
+    Permission(permissions::Prompt),
+    Cancel(u64),
+    Visit {
+        view: u64,
+        url: String,
+        title: String,
+        new_visit: bool,
+    },
+    LoadHistory(u64, HistoryQuery),
+    RemoveHistory {
+        url: String,
+        site: bool,
+    },
     HistoryCleared(i64),
     DownloadStarted,
     DownloadPath(u64, PathBuf),
@@ -155,12 +183,18 @@ pub struct Engine {
     forms: Receiver<Event>,
     fills: mpsc::SyncSender<logins::Fill>,
     surfaces: HashMap<u64, Surface>,
+    pastes: VecDeque<clipboard::Paste>,
     next_request: u64,
     memory: memory::Memory,
     settings_change: u64,
     settings: Option<settings::HubSettings>,
+    interface_dark: bool,
+    system_dark: bool,
+    website_theme: egui::ThemePreference,
     data_dialog: Option<u64>,
+    history_pages: HashSet<u64>,
     downloads: Vec<Download>,
+    pending_xpi: Option<tempfile::TempPath>,
     extension_closes: HashMap<u64, (u64, u64)>,
     pending_popups: HashMap<u64, extensions::PopupRequest>,
 }
@@ -203,9 +237,13 @@ fn connect(
         reported.trim()
     );
 
+    let info: String = wire::ui_info(ctx.theme() == egui::Theme::Dark)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let mut cmd = Command::new(path);
     cmd.arg(format!("--ui-pid={}", std::process::id()))
-        .arg(format!("--ui-info={}", wire::ui_info()));
+        .arg(format!("--ui-info={info}"));
 
     let temporary;
     if let Some(profile) = profile {
@@ -251,6 +289,10 @@ fn connect(
         }
     }
 
+    let mut history = header(SERVER, server::ADD_WEB_UI_PAGE, 0);
+    history.put("history");
+    history.put("History");
+    writer.send(&history, None)?;
     writer.send(&header(SERVER, server::UI_DID_START, 0), None)?;
 
     thread::spawn(move || {
@@ -268,12 +310,16 @@ fn connect(
     loop {
         let packet = reader.recv().context("Ladybird disconnected");
         if let Ok(packet) = &packet {
-            // Input acknowledgements carry no state for Janua. Don't wake the UI for them.
+            // Ignore input acknowledgements and ongoing accessibility updates.
             let mut r = Reader(&packet.bytes);
-            if r.u32()? == CLIENT
-                && (client::FINISH_HANDLING_KEY_EVENT..=client::RELEASE_INPUT).contains(&r.u32()?)
-            {
-                continue;
+            if r.u32()? == CLIENT {
+                let id = r.u32()?;
+                if (client::FINISH_HANDLING_KEY_EVENT..=client::RELEASE_INPUT).contains(&id)
+                    || (client::ACCESSIBILITY_TREE_CHANGED..=client::ACCESSIBILITY_FOCUS_CHANGED)
+                        .contains(&id)
+                {
+                    continue;
+                }
             }
         }
 
@@ -304,6 +350,8 @@ impl Engine {
         let (events, rx) = mpsc::sync_channel(256);
         let (send_form, forms) = mpsc::sync_channel(16);
         let (fills, receive_fill) = mpsc::sync_channel(4);
+        let interface_dark = ctx.theme() == egui::Theme::Dark;
+        let system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
 
         let connection = thread::spawn(move || {
             let deliver = |event| {
@@ -334,12 +382,18 @@ impl Engine {
             forms,
             fills,
             surfaces: HashMap::new(),
+            pastes: VecDeque::new(),
             next_request: u64::MAX,
             memory: memory::Memory::default(),
             settings_change: 0,
             settings: None,
+            interface_dark,
+            system_dark,
+            website_theme: egui::ThemePreference::System,
             data_dialog: None,
+            history_pages: HashSet::new(),
             downloads: Vec::new(),
+            pending_xpi: None,
             extension_closes: HashMap::new(),
             pending_popups: HashMap::new(),
         }
@@ -371,8 +425,14 @@ impl Engine {
     }
 
     pub fn create(&self, request: u64, scale: f32) {
-        let theme = wire::theme();
-        let data = wire::create(request, scale.into(), theme.len(), self.private);
+        let theme = wire::theme(self.system_dark);
+        let data = wire::create(
+            request,
+            scale.into(),
+            theme.len(),
+            self.private,
+            self.websites_dark(),
+        );
 
         let _ = self.tx.send(Outgoing {
             data,
@@ -441,6 +501,7 @@ impl Engine {
         }
 
         self.surfaces.remove(&view);
+        self.end_unload(view);
         self.view(server::PREPARE_FOR_IMMEDIATE_CLOSE, view, |_| {});
         self.view(server::DESTROY_VIEW, view, |_| {});
     }
@@ -520,12 +581,17 @@ impl Engine {
             Action::ZoomOut => server::ZOOM_OUT,
             Action::ResetZoom => server::RESET_ZOOM,
         };
+
         self.view(id, view, |b| match action {
             Action::Back => b.put(-1),
             Action::Forward => b.put(1),
             Action::Reload => b.put(false),
             _ => {}
         });
+    }
+
+    pub fn editing(&self, view: u64) -> bool {
+        self.surfaces.get(&view).is_some_and(|s| s.editing)
     }
 
     pub fn texture(&mut self, view: u64, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
@@ -575,6 +641,11 @@ impl Engine {
         if endpoint == SERVER && id == server::REQUEST_SELECTED_TEXT_REPLY {
             return Ok(Some(Event::SelectedText(request, r.text()?)));
         }
+        if endpoint == SERVER && id == server::VIEW_DESCRIPTION_REPLY {
+            self.paste_boundary(request);
+
+            return Ok(None);
+        }
         if endpoint == SERVER
             && matches!(
                 id,
@@ -622,7 +693,7 @@ impl Engine {
             };
         }
         if id == u32::MAX && request != 0 {
-            return Ok(Some(Event::Extension(extensions::Event::Cancel(request))));
+            return Ok(Some(Event::Cancel(request)));
         }
         if id == client::WINDOW_REQUEST {
             return self.window_request(request, r, ctx.pixels_per_point());
@@ -633,6 +704,23 @@ impl Engine {
             return Ok(Some(Event::Extension(extensions::Event::Prompt(prompt))));
         }
         if request != 0 {
+            if id == client::APP_READ_CLIPBOARD_ITEM {
+                self.clipboard_request(request);
+
+                return Ok(None);
+            }
+
+            if id == client::REQUEST_PERMISSION {
+                return match permissions::Prompt::read(request, r) {
+                    Ok(prompt) => Ok(Some(Event::Permission(prompt))),
+                    Err(_) => {
+                        self.cancel_permission(request);
+
+                        Ok(None)
+                    }
+                };
+            }
+
             if id == client::APP_ASK_USER_FOR_DOWNLOAD_PATH {
                 return Ok(Some(Event::DownloadPath(request, r.text()?.into())));
             }
@@ -657,10 +745,8 @@ impl Engine {
                 | client::REQUEST_DISPLAY_CAPTURE_CHOICE
                 | client::REQUEST_PASTE_CONFIRMATION
                 | client::REQUEST_SELECT_DROPDOWN => Some(&[0]),
-                client::REQUEST_PERMISSION => Some(&[3]), // Permission dismissed
                 client::REQUEST_ALERT => Some(&[]),
                 client::APP_READ_CLIPBOARD_TEXT => Some(&[1, 0, 0, 0, 0]), // No ambient clipboard reads
-                client::APP_READ_CLIPBOARD_ITEM => Some(&[0; 4]),
                 client::REQUEST_AUTHENTICATION => Some(&[0, 1, 0, 0, 0, 0]),
                 _ => None,
             };
@@ -765,6 +851,9 @@ impl Engine {
 
                 return Ok(None);
             }
+            client::WEB_UI_OPENED..=client::WEB_UI_CLOSED => {
+                return self.history_event(id, r);
+            }
             client::REFRESH_EXTENSION_MENU..=client::COMPOSITOR_LAYERS_CHANGE => {}
             _ => return Ok(None),
         }
@@ -778,13 +867,55 @@ impl Engine {
                     return Ok(None);
                 };
 
+                // Windows and Linux omit the word under the pointer.
+                if menu.lookup_text.is_none()
+                    && !menu.can_copy
+                    && (menu.page_actions || menu.link_url.is_some())
+                    && let Some(surface) = self.surfaces.get_mut(&view)
+                {
+                    let scale = ctx.pixels_per_point() * surface.zoom.unwrap_or(1.);
+                    surface.pending_word = Some((request, menu.position / scale));
+                    self.view(server::REQUEST_ACCESSIBILITY_TREE, view, |_| {});
+                }
+
                 Event::Extension(extensions::Event::ContextMenu(menu))
+            }
+            client::ACCESSIBILITY_TREE_RECEIVED => {
+                let Some((request, point)) = self
+                    .surfaces
+                    .get_mut(&view)
+                    .and_then(|s| s.pending_word.take())
+                else {
+                    return Ok(None);
+                };
+
+                let Ok(Some(word)) = lookup::word_at(r, &packet.handles, point) else {
+                    return Ok(None);
+                };
+
+                Event::Extension(extensions::Event::MenuWord(view, request, word))
             }
             client::REFRESH_EXTENSION_MENU => Event::Extension(extensions::Event::RefreshMenu(
                 view,
                 r.u64()?,
                 Menu::read(&mut r)?,
             )),
+            client::VISITED_PAGE | client::VISITED_PAGE_TITLE_CHANGE if !self.private => {
+                let url = r.url()?;
+                let new_visit = id == client::VISITED_PAGE;
+                let title = if !new_visit || r.u8()? != 0 {
+                    r.text()?
+                } else {
+                    String::new()
+                };
+
+                Event::Visit {
+                    view,
+                    url,
+                    title,
+                    new_visit,
+                }
+            }
             client::FAVICON_CHANGE => {
                 // Keep the current icon if a replacement fails to decode.
                 let Ok(image) = surface::favicon(&mut r, &packet.handles) else {
@@ -852,13 +983,7 @@ impl Engine {
 
                 return Ok(None);
             }
-            client::STATE_CHANGED => {
-                let Some((back, forward)) = history(&mut r)? else {
-                    return Ok(None);
-                };
-
-                Event::History(view, back, forward)
-            }
+            client::STATE_CHANGED => view_state(view, &mut r, self.surfaces.get_mut(&view))?,
             client::ACTIVATE_TAB | client::ACTIVATE_TAB_AND_WINDOW => Event::Activate(view),
             client::CLOSE => Event::Close(view),
             client::DISCARD => Event::Discard(view, r.u64()?),
@@ -867,7 +992,14 @@ impl Engine {
             client::ENTER_TOOLTIP_AREA => Event::Tooltip(view, r.text()?),
             client::LEAVE_TOOLTIP_AREA => Event::Tooltip(view, String::new()),
             client::TITLE_CHANGE => Event::Title(view, r.utf16()?),
-            client::URL_CHANGE => Event::Url(view, r.text()?),
+            client::URL_CHANGE => {
+                let url = r.text()?;
+                if url == CLEAR_DATA {
+                    self.data_dialog = Some(view);
+                }
+
+                Event::Url(view, url)
+            }
             client::LOADING_STATE_CHANGE => Event::Loading(view, r.u8()? != 0),
             client::FIND_IN_PAGE => {
                 let index = r.u64()?;
@@ -902,21 +1034,16 @@ impl Engine {
     }
 }
 
-// Read the prefix of Hub::ViewState through the two history flags.
-fn history(r: &mut Reader) -> Result<Option<(bool, bool)>> {
+/// Hub::ViewState
+fn view_state(view: u64, r: &mut Reader, surface: Option<&mut Surface>) -> Result<Event> {
     for index in 0..4 {
         if index >= 2 && r.u8()? == 0 {
             continue;
         }
 
-        r.skip_text()?;
-        if r.u8()? != 0 {
-            return Ok(None); // Blob URL with an origin descriptor
-        }
+        r.skip_url()?;
     }
-    let latin = r.u8()? != 0;
-    let units = r.u32()? as usize;
-    r.take(units * if latin { 1 } else { 2 })?;
+    r.skip_utf16()?;
     r.skip_text()?; // Handle
     r.take(2)?;
     r.skip_text()?; // Failed URL
@@ -926,9 +1053,61 @@ fn history(r: &mut Reader) -> Result<Option<(bool, bool)>> {
             r.skip_text()?;
         }
     }
-    r.take(8)?; // Zoom
+
+    let zoom = f64::from_le_bytes(r.take(8)?.try_into()?) as f32;
+
     r.skip_text()?;
     r.take(8)?; // Renderer PID and four actions
 
-    Ok(Some((r.u8()? != 0, r.u8()? != 0)))
+    let back = r.u8()? != 0;
+    let forward = r.u8()? != 0;
+    r.take(3)?; // Node picker and translation flags
+    for _ in 0..r.u32()? {
+        r.skip_text()?;
+        r.take(4)?;
+        for _ in 0..r.u32()? {
+            r.skip_text()?;
+        }
+    }
+
+    if r.u8()? != 0 {
+        r.skip_text()?;
+    }
+
+    r.u8()?; // Translation quality
+
+    if r.u8()? != 0 {
+        r.skip_text()?; // Content blocking site
+    }
+
+    r.u8()?;
+    for _ in 0..r.u32()? {
+        r.skip_text()?;
+        r.skip_text()?;
+    }
+
+    let editing = r.u8()? != 0; // InputMethodState::is_enabled
+    if let Some(surface) = surface {
+        surface.zoom = Some(zoom);
+        surface.editing = editing;
+    }
+
+    r.take(9)?; // Sensitive, cursor and anchor
+    r.skip_utf16()?;
+    r.skip_utf16()?;
+
+    if r.u8()? != 0 {
+        r.take(16)?; // Caret rect
+    }
+
+    r.u8()?; // Input mode
+    let muted = r.u32()? == 0;
+
+    Ok(Event::State {
+        view,
+        back,
+        forward,
+        muted,
+        media: permissions::Site::read(r).unwrap_or_default(),
+    })
 }

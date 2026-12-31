@@ -2,6 +2,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+pub const HISTORY: &str = "about:history";
+
 const ENGINES: &[(&str, &str)] = &[
     ("Bing", "https://www.bing.com/search?q=%s"),
     ("Brave Search", "https://search.brave.com/search?q=%s"),
@@ -83,8 +85,16 @@ fn search_url(template: &str, query: &str) -> Result<String> {
     validate(url)
 }
 
+pub fn dictionary_url(text: &str) -> Result<String> {
+    search_url("https://www.merriam-webster.com/dictionary/%s", text.trim())
+}
+
 pub fn destination(text: &str, search: Option<&SearchSettings>) -> Result<String> {
     let text = text.trim();
+    if text.eq_ignore_ascii_case(HISTORY) {
+        return Ok(HISTORY.into());
+    }
+
     ensure!(
         !text.is_empty() && text.len() < 16_384,
         "Enter a shorter address or search"
@@ -142,7 +152,8 @@ pub fn same_site(current: &str, target: &str) -> bool {
 
 fn validate(url: Url) -> Result<String> {
     ensure!(
-        matches!(url.scheme(), "http" | "https" | "file") || url.as_str() == "about:blank",
+        matches!(url.scheme(), "http" | "https" | "file")
+            || matches!(url.as_str(), "about:blank" | HISTORY),
         "Unsupported address scheme"
     );
     ensure!(

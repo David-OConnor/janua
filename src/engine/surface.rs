@@ -80,6 +80,9 @@ pub fn favicon(r: &mut Reader, handles: &[Attachment]) -> Result<Option<ColorIma
 
 #[derive(Default)]
 pub struct Surface {
+    pub zoom: Option<f32>,
+    pub editing: bool,
+    pub pending_word: Option<(u64, egui::Vec2)>,
     buffers: HashMap<u32, Bitmap>,
     front: Option<u32>,
     size: [usize; 2],
@@ -172,7 +175,11 @@ impl Surface {
         }
 
         let bitmap = self.buffers.get(&self.front?)?;
-        if self.texture.as_ref().is_none_or(|t| t.size() != self.size) {
+        if self
+            .texture
+            .as_ref()
+            .is_none_or(|t| t.resolution() != self.size)
+        {
             self.texture =
                 Some(ctx.load_texture("page", bitmap.copy([0, 0, w, h]), TextureOptions::NEAREST));
             self.damage = None;

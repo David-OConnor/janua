@@ -3,10 +3,7 @@ use rfd::FileDialog;
 
 use crate::{
     engine::extensions::{Group, Prompt, developer},
-    ui::{
-        Browser, EXTENSIONS,
-        chrome::{INK, MUTED},
-    },
+    ui::{Browser, theme::palette},
 };
 
 fn permissions(ui: &mut Ui, groups: &[Group]) {
@@ -24,9 +21,14 @@ fn dialog(ctx: &Context, prompt: &Prompt, trusted: &mut bool) -> Option<bool> {
         ui.spacing_mut().item_spacing.y = 8.;
         let height = (ctx.content_rect().height() - 150.).clamp(80., 460.);
         ScrollArea::vertical().max_height(height).show(ui, |ui| {
-            ui.label(RichText::new(&prompt.title).strong().size(18.).color(INK));
+            ui.label(
+                RichText::new(&prompt.title)
+                    .strong()
+                    .size(18.)
+                    .color(palette(ui).ink),
+            );
             if !prompt.version.is_empty() {
-                ui.label(RichText::new(&prompt.version).color(MUTED));
+                ui.label(RichText::new(&prompt.version).color(palette(ui).muted));
             }
             if !prompt.intro.is_empty() {
                 ui.separator();
@@ -67,6 +69,7 @@ fn dialog(ctx: &Context, prompt: &Prompt, trusted: &mut bool) -> Option<bool> {
 
 impl Browser {
     pub(in crate::ui) fn extension_dialogs(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let removal_view = self.removal_view();
         let ext = &mut self.extensions;
         if std::mem::take(&mut ext.choose_manifest) {
             let file = FileDialog::new()
@@ -106,9 +109,7 @@ impl Browser {
         };
 
         if let Some(prompt) = ext.prompts.front() {
-            let tab = &self.tabs[self.active];
-            let stale =
-                prompt.manager.is_some() && (tab.view != prompt.manager || tab.url != EXTENSIONS);
+            let stale = prompt.confirm_view.is_some() && prompt.confirm_view != removal_view;
             let answer = if stale {
                 Some(false)
             } else {

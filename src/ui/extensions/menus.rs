@@ -1,17 +1,43 @@
-use eframe::egui::{self, Align, Button, Id, Layout, Popup, PopupKind, Rect, Ui};
+use std::collections::VecDeque;
+
+use eframe::egui::{
+    self, Align, Atom, Button, Frame, Id, Key, Layout, Modifiers, Popup, PopupCloseBehavior,
+    PopupKind, Rect, ScrollArea, Ui, menu::SubMenuButton, vec2,
+};
 
 use crate::{
     engine::{
-        Action, Engine,
+        Action, Engine, PasteMode,
         extensions::menus::{ContextMenu, LinkAction, Menu},
     },
-    ui::{Browser, menu::menu_style},
+    navigation::dictionary_url,
+    ui::{
+        Browser, ClosedTab,
+        icons::{self, Icon},
+        menu::menu_style,
+        theme::palette,
+    },
 };
+
+enum TabAction {
+    Close,
+    Reopen(usize),
+    Refresh,
+    Scroll(Key),
+    LookUp(String),
+}
+
+pub(super) struct TabMenu<'a> {
+    pinned: bool,
+    closed: &'a VecDeque<ClosedTab>,
+    action: Option<TabAction>,
+}
 
 pub(in crate::ui) struct OpenMenu {
     pub data: ContextMenu,
     chrome: Option<Id>,
     shown: bool,
+    look_up: bool,
 }
 
 impl OpenMenu {
@@ -20,6 +46,7 @@ impl OpenMenu {
             data,
             chrome: None,
             shown: false,
+            look_up: false,
         }
     }
 
@@ -32,19 +59,28 @@ impl OpenMenu {
         }
     }
 
-    fn draw(&mut self, ui: &mut Ui, engine: &Engine) {
+    fn draw(&mut self, ui: &mut Ui, engine: &mut Engine) {
         self.shown = true;
 
         if let Some(url) = &self.data.link_url {
             link_items(ui, engine, &self.data, url);
         }
 
-        if self.data.can_copy {
-            let copy = ui.add(Button::new("Copy").shortcut_text("Ctrl+C"));
-            if copy.clicked() || ui.input(|i| i.events.contains(&egui::Event::Copy)) {
-                engine.act(self.data.view, Action::Copy);
-                ui.close();
-            }
+        if self.data.editable || self.data.can_copy {
+            edit_items(ui, engine, &self.data);
+        }
+
+        if let Some(text) = &self.data.lookup_text
+            && ui
+                .button("Look up definition")
+                .on_hover_ui(|ui| {
+                    ui.strong("Merriam-Webster");
+                    ui.add(egui::Label::new(text).truncate());
+                })
+                .clicked()
+        {
+            self.look_up = true;
+            ui.close();
         }
 
         for menu in &self.data.menus {
@@ -52,15 +88,198 @@ impl OpenMenu {
                 continue;
             }
 
-            if self.chrome.is_some() || self.data.can_copy || self.data.link_url.is_some() {
-                ui.separator();
-            }
-
             ui.push_id(&menu.id, |ui| {
-                ui.weak(&menu.name);
+                ui.add_space(5.);
+                let header = Frame::new()
+                    .fill(palette(ui).bar)
+                    .inner_margin(egui::Margin::symmetric(9, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(&menu.name)
+                                .strong()
+                                .color(palette(ui).ink),
+                        );
+                    });
+                let rect = header.response.rect;
+                ui.painter()
+                    .hline(rect.x_range(), rect.top(), (2., palette(ui).muted));
+
                 items(ui, engine, self.data.view, menu, None);
             });
         }
+    }
+}
+
+fn page_menu<'a>(ui: &Ui, id: Id, pos: egui::Pos2, open: &'a mut bool) -> Popup<'a> {
+    Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
+        .kind(PopupKind::Menu)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .layout(Layout::top_down_justified(Align::Min))
+        .style(menu_style)
+        .open_bool(open)
+}
+
+fn scroll_menu(ui: &mut Ui, width: f32, height: f32, contents: impl FnOnce(&mut Ui)) {
+    let margins = Frame::popup(ui.style()).total_margin().sum();
+    ui.set_width(width);
+    ui.set_max_height((height - margins.y).max(0.));
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+
+    ScrollArea::vertical().show(ui, contents);
+}
+
+impl ClosedTab {
+    fn menu_button(&self, ui: &mut Ui) -> egui::Response {
+        let title = if self.title.trim().is_empty() {
+            &self.url
+        } else {
+            &self.title
+        };
+
+        let size = vec2(16., 16.);
+        let icon = match self.favicon.as_ref().and_then(|f| f.texture(ui.ctx())) {
+            Some(texture) => egui::Image::new((texture.id(), size)).into(),
+            None => Atom::paint(size, |ui, args| {
+                icons::draw(
+                    ui.painter(),
+                    args.rect.center(),
+                    Icon::Globe,
+                    args.fallback_text_color,
+                    0.8,
+                );
+            }),
+        };
+
+        ui.add(Button::new((icon, title.as_str())).truncate())
+            .on_hover_text(&self.url)
+    }
+}
+
+fn closed_tab_list(
+    ui: &mut Ui,
+    closed: &VecDeque<ClosedTab>,
+    width: f32,
+    height: f32,
+) -> Option<usize> {
+    let mut selected = None;
+    scroll_menu(ui, width, height, |ui| {
+        for (index, tab) in closed.iter().enumerate() {
+            if tab.menu_button(ui).clicked() {
+                selected = Some(index);
+                ui.close();
+            }
+        }
+    });
+
+    selected
+}
+
+impl TabMenu<'_> {
+    fn recently_closed_tabs(&mut self, ui: &mut Ui) {
+        let screen = ui.ctx().content_rect();
+        let row = ui.available_rect_before_wrap();
+        let margin = Frame::popup(ui.style()).total_margin();
+        let gap = margin.right + egui::menu::MenuConfig::default().submenu_gap;
+        let left = row.left() - screen.left() - gap;
+        let right = screen.right() - row.right() - gap;
+        let width = (left.max(right) - margin.sum().x).clamp(90., 300.);
+
+        // egui only flips a submenu to the left if it fits vertically, too.
+        let height = if right >= width + margin.sum().x {
+            screen.height()
+        } else {
+            let above = row.top() + ui.spacing().interact_size.y - screen.top();
+            let below = screen.bottom() - row.top();
+
+            above.max(below)
+        };
+
+        let button = Button::new("Recently closed tabs")
+            .shortcut_text(("M1+M5", SubMenuButton::arrow_atom(None)));
+
+        SubMenuButton::from_button(button).ui(ui, |ui| {
+            if let Some(index) = closed_tab_list(ui, self.closed, width, height) {
+                self.action = Some(TabAction::Reopen(index));
+            }
+        });
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
+        if ui
+            .add_enabled(
+                !self.pinned,
+                Button::new("Close tab").shortcut_text("Ctrl+W or M1+M4"),
+            )
+            .clicked()
+        {
+            self.action = Some(TabAction::Close);
+        }
+
+        ui.add_enabled_ui(!self.closed.is_empty(), |ui| {
+            self.recently_closed_tabs(ui);
+        });
+
+        if ui
+            .add(Button::new("Refresh page").shortcut_text("Ctrl+R"))
+            .clicked()
+        {
+            self.action = Some(TabAction::Refresh);
+        }
+
+        for (label, key) in [("Scroll to top", Key::Home), ("Scroll to bottom", Key::End)] {
+            if ui
+                .add(Button::new(label).shortcut_text(key.name()))
+                .clicked()
+            {
+                self.action = Some(TabAction::Scroll(key));
+            }
+        }
+
+        if self.action.is_some() {
+            ui.close();
+        }
+    }
+}
+
+fn edit_items(ui: &mut Ui, engine: &mut Engine, menu: &ContextMenu) {
+    let item =
+        |ui: &mut Ui, label, shortcut| ui.add(Button::new(label).shortcut_text(shortcut)).clicked();
+
+    if menu.editable
+        && (item(ui, "Cut", "Ctrl+X") || ui.input(|i| i.events.contains(&egui::Event::Cut)))
+    {
+        engine.act(menu.view, Action::Cut);
+        ui.close();
+    }
+
+    if item(ui, "Copy", "Ctrl+C") || ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+        engine.act(menu.view, Action::Copy);
+        ui.close();
+    }
+
+    if !menu.editable {
+        return;
+    }
+
+    if item(ui, "Paste", "Ctrl+V")
+        || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+    {
+        engine.paste(menu.view, PasteMode::Formatted);
+        ui.close();
+    }
+
+    if item(ui, "Paste and Match Style", "Ctrl+Shift+V")
+        || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V))
+    {
+        engine.paste(menu.view, PasteMode::PlainText);
+        ui.close();
+    }
+
+    if item(ui, "Select All", "Ctrl+A")
+        || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
+    {
+        engine.act(menu.view, Action::SelectAll);
+        ui.close();
     }
 }
 
@@ -144,12 +363,16 @@ pub(in crate::ui) fn chrome_items(
                 view,
                 request: engine.extension_menu_items(view, button),
                 position: egui::Vec2::ZERO,
+                page_actions: false,
+                editable: false,
                 can_copy: false,
+                lookup_text: None,
                 link_url: None,
                 menus: vec![],
             },
             chrome: Some(id),
             shown: false,
+            look_up: false,
         });
     }
 
@@ -157,9 +380,20 @@ pub(in crate::ui) fn chrome_items(
 }
 
 impl OpenMenu {
-    pub(super) fn show_page(&mut self, ui: &Ui, engine: &Engine, page: Rect) {
+    pub(super) fn show_page(
+        &mut self,
+        ui: &Ui,
+        engine: &mut Engine,
+        page: Rect,
+        tab: Option<&mut TabMenu<'_>>,
+    ) {
+        let tab = tab.filter(|_| self.data.page_actions);
+
         if self.chrome.is_some()
-            || (!self.data.can_copy
+            || (tab.is_none()
+                && !self.data.editable
+                && !self.data.can_copy
+                && self.data.lookup_text.is_none()
                 && self.data.link_url.is_none()
                 && self.data.menus.iter().all(|m| m.items.is_empty()))
         {
@@ -168,38 +402,82 @@ impl OpenMenu {
 
         let mut open = true;
         let anchor = page.min + self.data.position / ui.ctx().pixels_per_point();
-        Popup::new(
-            Id::unique(("web_menu", self.data.view, self.data.request)),
-            ui.ctx().clone(),
-            anchor,
-            ui.layer_id(),
-        )
-        .kind(PopupKind::Menu)
-        .layout(Layout::top_down_justified(Align::Min))
-        .style(menu_style)
-        .open_bool(&mut open)
-        .show(|ui| {
-            ui.set_width(240.);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            self.draw(ui, engine);
+        let id = Id::unique(("web_menu", self.data.view, self.data.request));
+        let width = if self.data.editable { 270. } else { 240. };
+
+        page_menu(ui, id, anchor, &mut open).show(|ui| {
+            scroll_menu(ui, width, ui.ctx().content_rect().height(), |ui| {
+                if let Some(tab) = tab {
+                    tab.draw(ui);
+                }
+
+                self.draw(ui, engine);
+            });
         });
         self.shown = open;
     }
 }
 
 impl Browser {
-    pub(in crate::ui) fn extension_context_menu(&mut self, ui: &Ui, page: Rect) {
-        let (Some(menu), Some(engine)) = (&mut self.extensions.menu, &self.engine) else {
+    pub(in crate::ui) fn recently_closed_menu(&mut self, ui: &Ui) {
+        let Some(pos) = self.closed_tabs_menu else {
             return;
         };
 
-        if Some(menu.data.view) == self.tabs[self.active].view {
-            menu.show_page(ui, engine, page);
+        let ctx = ui.ctx();
+        let mut open = !self.closed.is_empty();
+        let menu = page_menu(ui, Id::unique("closed_tabs"), pos, &mut open);
+        let selected = menu
+            .show(|ui| closed_tab_list(ui, &self.closed, 300., ctx.content_rect().height()))
+            .and_then(|r| r.inner);
+
+        if !open {
+            self.closed_tabs_menu = None;
+        }
+        if let Some(index) = selected {
+            self.reopen(ctx, index);
+        }
+    }
+
+    pub(in crate::ui) fn extension_context_menu(&mut self, ui: &Ui, page: Rect) {
+        let (Some(menu), Some(engine)) = (&mut self.extensions.menu, &mut self.engine) else {
+            return;
+        };
+
+        let view = menu.data.view;
+        let mut tab = TabMenu {
+            pinned: self.active < self.pinned,
+            closed: &self.closed,
+            action: None,
+        };
+
+        if Some(view) == self.tabs[self.active].view {
+            menu.show_page(ui, engine, page, Some(&mut tab));
         }
 
-        if !std::mem::take(&mut menu.shown) {
-            engine.hide_extension_menu(menu.data.view, menu.data.request);
-            self.extensions.menu = None;
+        if std::mem::take(&mut menu.shown) {
+            return;
+        }
+
+        engine.hide_extension_menu(view, menu.data.request);
+        if menu.look_up {
+            tab.action = menu.data.lookup_text.take().map(TabAction::LookUp);
+        }
+        self.extensions.menu = None;
+
+        match tab.action {
+            Some(TabAction::Close) => self.close(self.active),
+            Some(TabAction::Reopen(index)) => self.reopen(ui.ctx(), index),
+            Some(TabAction::Refresh) => self.act(ui.ctx(), Action::Reload),
+            Some(TabAction::Scroll(key)) => self.input.press_key(engine, view, key),
+            Some(TabAction::LookUp(text)) => match dictionary_url(&text) {
+                Ok(url) => {
+                    let index = self.add_tab(true);
+                    self.open(ui.ctx(), index, url, None);
+                }
+                Err(err) => self.error = Some(err.to_string()),
+            },
+            None => {}
         }
     }
 }

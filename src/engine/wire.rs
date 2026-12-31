@@ -5,6 +5,7 @@ use super::{messages::server, platform::Attachment};
 
 pub const SERVER: u32 = 622382276;
 pub const CLIENT: u32 = 1702371772;
+pub const MAX_INLINE: usize = if cfg!(windows) { 1024 * 1024 } else { 65536 };
 
 pub struct Packet {
     pub bytes: Vec<u8>,
@@ -90,6 +91,14 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    pub fn skip_utf16(&mut self) -> Result<()> {
+        let latin = self.u8()? != 0;
+        let units = self.u32()? as usize;
+        self.take(units * if latin { 1 } else { 2 })?;
+
+        Ok(())
+    }
+
     pub fn skip_url(&mut self) -> Result<()> {
         self.skip_text()?;
 
@@ -104,18 +113,6 @@ impl<'a> Reader<'a> {
     }
 
     fn skip_blob_entry(&mut self) -> Result<()> {
-        fn skip_host(r: &mut Reader) -> Result<()> {
-            match r.u8()? {
-                0 => {
-                    r.take(4)?; // IPv4
-                }
-                1..=3 => r.skip_text()?, // Length-prefixed IPv6, domain or opaque host
-                _ => bail!("Invalid URL host"),
-            }
-
-            Ok(())
-        }
-
         if self.u8()? == 0 {
             return Ok(());
         }
@@ -124,26 +121,52 @@ impl<'a> Reader<'a> {
         if self.u8()? != 0 {
             self.u64()?;
         }
-        if self.u8()? != 0 {
-            self.skip_text()?; // Opaque origin nonce
-            self.u8()?; // Origin type
-            if self.u8()? == 0 {
-                return Ok(()); // No precursor
+        self.origin()?;
+
+        Ok(())
+    }
+
+    pub fn origin(&mut self) -> Result<Option<String>> {
+        fn host(r: &mut Reader) -> Result<String> {
+            use std::net::{Ipv4Addr, Ipv6Addr};
+
+            match r.u8()? {
+                0 => Ok(Ipv4Addr::from(r.u32()?).to_string()),
+                1 => {
+                    ensure!(r.u32()? == 16, "Invalid IPv6 address");
+                    let bytes: [u8; 16] = r.take(16)?.try_into()?;
+
+                    Ok(format!("[{}]", Ipv6Addr::from(bytes)))
+                }
+                2 | 3 => r.text(),
+                _ => bail!("Invalid URL host"),
             }
         }
 
-        if self.u8()? != 0 {
-            self.skip_text()?; // Scheme
-        }
-        skip_host(self)?;
-        if self.u8()? != 0 {
-            self.take(2)?; // Port
-        }
-        if self.u8()? != 0 {
-            skip_host(self)?; // Domain
+        let opaque = self.u8()? != 0;
+        if opaque {
+            self.skip_text()?; // Opaque origin nonce
+            self.u8()?; // Origin type
+            if self.u8()? == 0 {
+                return Ok(None);
+            }
         }
 
-        Ok(())
+        let scheme = if self.u8()? != 0 {
+            self.text()?
+        } else {
+            String::new()
+        };
+        let mut authority = host(self)?;
+        if self.u8()? != 0 {
+            let port = u16::from_le_bytes(self.take(2)?.try_into()?);
+            authority.push_str(&format!(":{port}"));
+        }
+        if self.u8()? != 0 {
+            host(self)?; // Domain
+        }
+
+        Ok((!opaque).then(|| format!("{scheme}://{authority}")))
     }
 
     pub fn text(&mut self) -> Result<String> {
@@ -180,41 +203,50 @@ pub fn put_utf16(data: &mut Vec<u8>, text: &str) {
     }
 }
 
-pub fn ui_info() -> String {
+pub fn ui_info(dark: bool) -> Vec<u8> {
     let mut info = vec![0; 6]; // No reserved shortcuts or font overrides
-    info.put(2u32); // Light system theme
+    info.put(if dark { 1u32 } else { 2 }); // Web::CSS::PreferredColorScheme
     info.extend([0; 20]); // Optional OS services and presentation preferences
     info.put(1u32);
     info.put("en-US");
     info.extend([0; 6]); // No platform GPU handles
 
-    info.iter().map(|byte| format!("{byte:02x}")).collect()
+    info
 }
 
-pub fn theme() -> Vec<u8> {
+pub fn theme(dark: bool) -> Vec<u8> {
     // LibGfx/SystemTheme.h: BGRA colors by ColorRole, followed by flags and alignment.
-    let colors: [u32; 27] = [
-        0, 0x006d73, 0xffffff, 0x202428, 0, 0x0000ff, 0xf2f3f5, 0x15191d, 0xffffff, 0, 0x00ffff,
-        0x008000, 0xe5e7eb, 0xd0d3d9, 0x97d9ec, 0x28759c, 0x0000ee, 0xff00ff, 0x74777b, 0xff0000,
-        0x86c9e5, 0x808080, 0xffffe1, 0, 0xffffff, 0xf5f6f8, 0xffff00,
-    ];
+    let colors: [u32; 27] = if dark {
+        [
+            0, 0x4d4d5f, 0x424242, 0xffffff, 0, 0x0000ff, 0x555555, 0xffffff, 0x202428, 0xffffff,
+            0x00ffff, 0x008000, 0x505050, 0x606060, 0x3daee9, 0x14141a, 0x8888cc, 0xff00ff,
+            0xd5d0c7, 0xff0000, 0x14141a, 0x3d3e40, 0x444444, 0xffffff, 0xffffff, 0x323232,
+            0xffff00,
+        ]
+    } else {
+        [
+            0, 0x006d73, 0xffffff, 0x202428, 0, 0x0000ff, 0xf2f3f5, 0x15191d, 0xffffff, 0,
+            0x00ffff, 0x008000, 0xe5e7eb, 0xd0d3d9, 0x97d9ec, 0x28759c, 0x0000ee, 0xff00ff,
+            0x74777b, 0xff0000, 0x86c9e5, 0x808080, 0xffffe1, 0, 0xffffff, 0xf5f6f8, 0xffff00,
+        ]
+    };
     let mut bytes = Vec::new();
     for color in colors {
         bytes.put(color | 0xff000000);
     }
-    bytes.put(0u32);
+    bytes.extend([0, dark as u8, 0, 0]); // NoRole, IsDark, padding
 
     bytes
 }
 
-pub fn create(request: u64, scale: f64, theme_len: usize, private: bool) -> Vec<u8> {
+pub fn create(request: u64, scale: f64, theme_len: usize, private: bool, dark: bool) -> Vec<u8> {
     let mut data = header(SERVER, server::CREATE_VIEW, request);
     data.put(private);
     data.put(scale);
     data.put(60.0);
     data.extend([0, 0, 1]); // No display or HDR override, theme attached
     data.put(theme_len as u64);
-    data.extend([0, 0, 0, 0, 1]); // No screen override, owner or remote layer. Light page, tab.
+    data.extend([0, 0, 0, dark as u8, 1]); // No screen override, owner or remote layer. Tab.
 
     data
 }

@@ -1,9 +1,9 @@
-use eframe::egui::{self, ComboBox, Key, TextEdit, Ui, vec2};
+use eframe::egui::{self, ComboBox, DragValue, Key, RichText, TextEdit, Ui, vec2};
 
-use super::{Browser, INK, Icon, Page, heading, icons, section, setting, switch};
+use super::{Browser, Icon, Page, SettingsText, heading, icons, section, setting, switch};
 use crate::{
     navigation::{destination, saved_url},
-    ui::chrome::caption,
+    profile::BrowsingSettings,
 };
 
 const RESTORE: &str = "Restore previous tabs";
@@ -12,6 +12,10 @@ const LANGUAGES: &str = "Website languages";
 const AUTOSCROLL: &str = "Use autoscrolling";
 const BOOKMARK_TABS: &str = "Switch to new tabs opened from bookmarks";
 const LINK_TABS: &str = "Switch to new tabs opened from links";
+const AUTOCOMPLETE: &str = "URL bar autocomplete";
+const RECENCY: &str = "History recency";
+const BOOKMARKS: &str = "Bookmarks only";
+const HISTORY: &str = "Bookmarks and history";
 
 impl Browser {
     pub(super) fn startup_page(&mut self, ui: &mut Ui, query: &str) -> bool {
@@ -24,7 +28,16 @@ impl Browser {
             "focus foreground background middle click middle-click ctrl-click".contains(query);
         let bookmarks = focus || BOOKMARK_TABS.to_lowercase().contains(query);
         let links = focus || LINK_TABS.to_lowercase().contains(query);
-        let show_browsing = languages || scroll || bookmarks || links;
+        let autocomplete = [
+            AUTOCOMPLETE,
+            RECENCY,
+            BOOKMARKS,
+            HISTORY,
+            "address bar suggestions days",
+        ]
+        .iter()
+        .any(|label| label.to_lowercase().contains(query));
+        let show_browsing = languages || scroll || bookmarks || links || autocomplete;
 
         if !restore && !url && !show_browsing {
             return false;
@@ -66,7 +79,10 @@ impl Browser {
                         64.,
                         |ui| {
                             let label = if *editing { "Done" } else { "Edit…" };
-                            if ui.add_sized([64., 28.], egui::Button::new(label)).clicked() {
+                            if ui
+                                .add_sized([64., 28.], egui::Button::new(ui.searchable_text(label)))
+                                .clicked()
+                            {
                                 *editing = !*editing;
                             }
                         },
@@ -101,6 +117,13 @@ impl Browser {
                     }
                     switch(ui, title, description, value);
                     separate = true;
+                }
+
+                if autocomplete {
+                    if separate {
+                        ui.separator();
+                    }
+                    autocomplete_settings(ui, &mut browsing);
                 }
             });
 
@@ -158,7 +181,7 @@ impl Browser {
         }
 
         if let Some(err) = &self.settings.url_error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
+            ui.searchable_label(RichText::new(err).color(ui.visuals().error_fg_color));
         }
     }
 
@@ -192,6 +215,39 @@ impl Browser {
     }
 }
 
+fn autocomplete_settings(ui: &mut Ui, browsing: &mut BrowsingSettings) {
+    let history = &mut browsing.autocomplete_history;
+    let description = "Choose which suggestions appear as you type in the address bar.";
+    setting(ui, AUTOCOMPLETE, description, 184., |ui| {
+        ComboBox::from_id_salt("autocomplete")
+            .width(184.)
+            .selected_text(ui.searchable_text(if *history { HISTORY } else { BOOKMARKS }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(history, false, BOOKMARKS);
+                ui.selectable_value(history, true, HISTORY);
+            });
+    });
+
+    if *history {
+        setting(
+            ui,
+            RECENCY,
+            "How far back to look for suggestions.",
+            106.,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(DragValue::new(&mut browsing.history_recency_days).range(1..=u32::MAX));
+                    ui.searchable_label(if browsing.history_recency_days == 1 {
+                        "day"
+                    } else {
+                        "days"
+                    });
+                });
+            },
+        );
+    }
+}
+
 fn language_list(ui: &mut Ui, languages: &mut Vec<String>) {
     let mut action = None;
     for (index, code) in languages.iter().enumerate() {
@@ -203,7 +259,7 @@ fn language_list(ui: &mut Ui, languages: &mut Vec<String>) {
             ui.horizontal(|ui| {
                 let width = ui.available_width() - 94.;
                 let (rect, _) = ui.allocate_exact_size(vec2(width, 24.), egui::Sense::hover());
-                caption(ui, rect, name, INK);
+                ui.searchable_caption(rect, name, 13.);
                 ui.spacing_mut().item_spacing.x = 4.;
                 for (icon, label, enabled) in [
                     (Icon::Up, "Move up", index > 0),
@@ -229,7 +285,7 @@ fn language_list(ui: &mut Ui, languages: &mut Vec<String>) {
     }
 
     ComboBox::from_id_salt("add_language")
-        .selected_text("Add language…")
+        .selected_text(ui.searchable_text("Add language…"))
         .width(196.)
         .show_ui(ui, |ui| {
             for &(code, name) in CHOICES {

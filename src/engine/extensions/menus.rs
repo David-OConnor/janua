@@ -8,7 +8,10 @@ pub struct ContextMenu {
     pub view: u64,
     pub request: u64,
     pub position: Vec2,
+    pub page_actions: bool,
+    pub editable: bool,
     pub can_copy: bool,
+    pub lookup_text: Option<String>,
     pub link_url: Option<String>,
     pub menus: Vec<Menu>,
 }
@@ -63,17 +66,14 @@ impl Menu {
 
 impl ContextMenu {
     pub(in crate::engine) fn read(view: u64, request: u64, mut r: Reader) -> Result<Self> {
-        r.u8()?; // Page, link, image or media
+        let page = r.u8()? == 0; // ContextMenuKind::Page
         let position = vec2(r.u32()? as i32 as f32, r.u32()? as i32 as f32);
-        r.u8()?; // Editable
+        let editable = r.u8()? != 0;
         let has_selection = r.u8()? != 0;
+        let selected = (r.u8()? != 0).then(|| r.text()).transpose()?;
 
-        if r.u8()? != 0 {
-            r.skip_text()?; // Selected text
-        }
-
-        if r.u8()? != 0 {
-            r.skip_text()?; // Dictionary lookup
+        let lookup = if r.u8()? != 0 {
+            let text = r.text()?;
             if r.u8()? != 0 {
                 r.skip_text()?;
                 r.take(4)?;
@@ -85,13 +85,18 @@ impl ContextMenu {
             if r.u8()? != 0 {
                 r.take(8)?;
             }
-        }
-        r.take(8)?;
+
+            Some(text)
+        } else {
+            None
+        };
+
+        r.take(8)?; // Dictionary lookup position
         if r.u8()? != 0 {
-            r.utf16()?;
+            r.skip_utf16()?;
         }
         for _ in 0..r.u32()? {
-            r.utf16()?;
+            r.skip_utf16()?;
         }
 
         r.take(2)?;
@@ -115,12 +120,19 @@ impl ContextMenu {
 
         let hide_defaults = r.u8()? != 0;
         let menus = Menu::list(&mut r)?;
+        let lookup_text = selected
+            .filter(|s| !s.trim().is_empty())
+            .or(lookup)
+            .filter(|s| !hide_defaults && s.contains(char::is_alphanumeric));
 
         Ok(Self {
             view,
             request,
             position,
+            page_actions: page && !editable && !has_selection && !hide_defaults,
+            editable: page && editable && !hide_defaults,
             can_copy: has_selection && !hide_defaults,
+            lookup_text,
             link_url: if hide_defaults { None } else { link_url },
             menus,
         })

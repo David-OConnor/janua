@@ -1,17 +1,18 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Align2, Area, Color32, CursorIcon, Id, Key, Order, Rect, Sense, StrokeKind, Ui, Vec2, pos2,
-    vec2,
+    Align2, Area, Button, Color32, Context, CursorIcon, FontId, Id, Key, Order, Rect, Sense,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use super::Extensions;
+use super::{Extensions, MANAGER_URL};
 use crate::{
     engine::{Engine, Input},
     ui::{
         Browser,
-        chrome::{BAR, INK, LINE, caption, page_tooltip},
+        chrome::{caption, page_tooltip},
         icons::{self, Icon},
+        theme::palette,
     },
 };
 
@@ -132,12 +133,12 @@ impl Extensions {
 }
 
 fn header(ui: &Ui, rect: Rect, title: &str, close_hint: &str) -> bool {
-    ui.painter().rect_filled(rect, 0, BAR);
+    ui.painter().rect_filled(rect, 0, palette(ui).bar);
     caption(
         ui,
         rect.shrink2(vec2(10., 0.)).with_max_x(rect.right() - 32.),
         title,
-        INK,
+        palette(ui).ink,
     );
     let button = Rect::from_center_size(rect.right_center() - vec2(16., 0.), vec2(26., 26.));
 
@@ -145,6 +146,81 @@ fn header(ui: &Ui, rect: Rect, title: &str, close_hint: &str) -> bool {
 }
 
 impl Browser {
+    pub(in crate::ui) fn attach_manager(&mut self, ctx: &Context, view: u64) {
+        self.extensions.manager_request = None;
+        self.extensions.manager = Some(Panel::new(view, String::new()));
+        self.report_window(ctx);
+
+        let engine = self.engine.as_mut().unwrap();
+        engine.attach(view);
+        engine.show(view, true);
+        engine.load(view, MANAGER_URL, None);
+    }
+
+    pub(in crate::ui) fn close_manager(&mut self, ctx: &Context) {
+        self.extensions.manager_request = None;
+        self.extensions.manager_failed = false;
+        if let Some(panel) = self.extensions.manager.take() {
+            self.close_view(panel.view);
+            self.report_window(ctx);
+        }
+    }
+
+    pub(in crate::ui) fn extension_manager(&mut self, ui: &mut Ui, forward: bool, page_keys: bool) {
+        let height = ui.available_height();
+        let height = (height - 300.).clamp(height * 0.55, height * 0.72);
+        let (rect, hit) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom(), (1., palette(ui).line));
+
+        let interactive = forward && !self.blocked(ui.ctx());
+        if let Some(panel) = &mut self.extensions.manager {
+            if interactive && hit.is_pointer_button_down_on() {
+                hit.request_focus();
+            }
+
+            let keyboard = page_keys && hit.has_focus() && !self.extensions.sidebar_keyboard;
+            panel.page(
+                ui,
+                self.engine.as_mut().unwrap(),
+                rect,
+                interactive,
+                keyboard,
+            );
+
+            return;
+        }
+
+        if self.extensions.manager_failed || self.error.is_some() && self.engine.is_none() {
+            let retry = Rect::from_center_size(rect.center(), vec2(180., 28.));
+            if !ui
+                .put(retry, Button::new("Retry loading extensions"))
+                .clicked()
+            {
+                return;
+            }
+
+            self.error = None;
+            self.extensions.manager_failed = false;
+        }
+
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Loading extensions…",
+            FontId::proportional(13.),
+            palette(ui).ink,
+        );
+        if self.extensions.manager_request.is_none() {
+            let request = self.next_id;
+            self.next_id += 1;
+            self.extensions.manager_request = Some(request);
+            self.engine(ui.ctx())
+                .create(request, ui.ctx().pixels_per_point());
+        }
+    }
+
     pub(in crate::ui) fn extension_sidebar(
         &mut self,
         ui: &Ui,
@@ -195,7 +271,8 @@ impl Browser {
 
         let keyboard = ext.sidebar_keyboard && page_keys && !blocked && ui.input(|i| i.focused);
         panel.page(ui, engine, page, forward && !blocked, keyboard);
-        ui.painter().vline(area.left(), area.y_range(), (1., LINE));
+        ui.painter()
+            .vline(area.left(), area.y_range(), (1., palette(ui).line));
     }
 
     pub(in crate::ui) fn extension_popup(&mut self, ui: &Ui, page_keys: bool) {
@@ -264,9 +341,9 @@ impl Browser {
             .fade_in(false)
             .show(ctx, |ui| {
                 let (frame, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
-                ui.painter().rect_filled(frame, 6., Color32::WHITE);
+                ui.painter().rect_filled(frame, 6., palette(ui).surface);
                 ui.painter()
-                    .rect_stroke(frame, 6., (1., LINE), StrokeKind::Outside);
+                    .rect_stroke(frame, 6., (1., palette(ui).line), StrokeKind::Outside);
                 let page = Rect::from_min_size(frame.min + vec2((width - size.x) / 2., 32.), size);
                 popup.panel.page(
                     ui,

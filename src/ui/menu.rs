@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, Align, Button, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior, Rect, ScrollArea,
-    Sense, Ui, UiBuilder, ViewportCommand, pos2, scroll_area, vec2,
+    self, Align, Atom, Button, Checkbox, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior,
+    Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, ViewportCommand, pos2, scroll_area, vec2,
 };
 
 use super::{
@@ -100,7 +100,7 @@ pub(super) fn folder_menu(
                         .map(|texture| egui::Image::new((texture.id(), vec2(16., 16.))));
                     let hit = ui
                         .add(
-                            Button::opt_image_and_text(icon, Some(link.title.as_str().into()))
+                            Button::opt_image_and_text(icon, Some(link.name.as_str().into()))
                                 .truncate(),
                         )
                         .on_hover_text(&link.url);
@@ -115,7 +115,9 @@ pub(super) fn folder_menu(
                 Item::Folder { title, .. } if over_arrow => {
                     ui.add(egui::menu::SubMenuButton::new(title).button);
                 }
-                Item::Folder { title, children } => {
+                Item::Folder {
+                    title, children, ..
+                } => {
                     let hit = ui
                         .menu_button(title, |ui| {
                             folder_menu(
@@ -186,46 +188,20 @@ impl Browser {
                 )
                 .clicked()
             {
-                self.reopen(ui.ctx());
-                ui.close();
-            }
-
-            let pinned = self.active < self.pinned;
-            if ui
-                .button(if pinned { "Unpin tab" } else { "Pin tab" })
-                .clicked()
-            {
-                self.toggle_pin(self.active);
-                ui.close();
-            }
-            if ui
-                .add_enabled(!pinned, Button::new("Close tab").shortcut_text("Ctrl+W"))
-                .clicked()
-            {
-                self.close(self.active);
+                self.reopen(ui.ctx(), 0);
                 ui.close();
             }
 
             ui.separator();
+            ui.menu_button("History", |ui| self.history_menu(ui));
             ui.menu_button("Bookmarks", |ui| self.bookmarks_menu(ui));
-            if ui.button("Passwords").clicked() {
-                self.open_passwords();
-                ui.close();
-            }
-            if ui.button("Extensions").clicked() {
-                self.open_extensions(ui.ctx());
-                ui.close();
-            }
             ui.separator();
 
-            let tab = &self.tabs[self.active];
-            let find = if tab.is_local_settings() {
-                "Search settings"
-            } else {
-                "Find in page"
-            };
             if ui
-                .add_enabled(tab.can_find(), Button::new(find).shortcut_text("Ctrl+F"))
+                .add_enabled(
+                    self.tabs[self.active].can_find(),
+                    Button::new("Find in page").shortcut_text("Ctrl+F"),
+                )
                 .clicked()
             {
                 self.focus_find = true;
@@ -266,16 +242,16 @@ impl Browser {
 
     fn bookmarks_menu(&mut self, ui: &mut Ui) {
         ui.set_width(258.);
-        let url = &self.tabs[self.active].url;
-        let label = if self.bookmarks.data.find(url).is_some() {
-            "Remove bookmark"
+        let tab = &self.tabs[self.active];
+        let label = if self.bookmarks.data.find(&tab.url).is_some() {
+            "Edit bookmark…"
         } else {
-            "Bookmark this page"
+            "Bookmark this page…"
         };
 
         if ui
             .add_enabled(
-                !url.is_empty() && !self.tabs[self.active].is_settings(),
+                !tab.url.is_empty() && !tab.is_settings(),
                 Button::new(label).shortcut_text("Ctrl+D"),
             )
             .clicked()
@@ -292,15 +268,16 @@ impl Browser {
         }
         ui.separator();
 
-        let label = if self.show_bookmark_bar() {
-            "Hide bookmarks bar"
-        } else {
-            "Show bookmarks bar"
-        };
-        if ui
-            .add(Button::new(label).shortcut_text("Ctrl+Shift+B"))
-            .clicked()
-        {
+        let mut show_bar = self.show_bookmark_bar();
+        let toggle = Checkbox::new(
+            &mut show_bar,
+            (
+                "Show bookmarks bar",
+                Atom::grow(),
+                RichText::new("Ctrl+Shift+B").weak(),
+            ),
+        );
+        if ui.add(toggle).clicked() {
             self.toggle_bookmark_bar();
             ui.close();
         }

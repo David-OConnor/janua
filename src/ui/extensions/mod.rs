@@ -10,7 +10,7 @@ use eframe::egui::{Context, Key, Modifiers};
 use panels::{Panel, Popover};
 use windows::PopupWindow;
 
-use super::{Browser, EXTENSIONS};
+use super::{Browser, permissions::Permissions};
 use crate::{
     engine::{
         Engine,
@@ -19,8 +19,14 @@ use crate::{
     profile::DeveloperExtension,
 };
 
+// The Hub only exposes installed-extension controls through this privileged page.
+pub(super) const MANAGER_URL: &str = "about:extensions";
+
 #[derive(Default)]
 pub(super) struct Extensions {
+    pub(super) manager_request: Option<u64>,
+    pub(super) manager_failed: bool,
+    manager: Option<Panel>,
     pub(super) menu: Option<menus::OpenMenu>,
     actions: Vec<Action>,
     shortcuts: Vec<String>,
@@ -38,6 +44,32 @@ pub(super) struct Extensions {
 }
 
 impl Extensions {
+    pub(super) fn cancel_request(&mut self, request: u64) {
+        if self.prompts.front().is_some_and(|p| p.request == request) {
+            self.trusted = false;
+        }
+
+        self.prompts.retain(|p| p.request != request);
+        for window in &mut self.windows {
+            window.permissions.cancel(request);
+        }
+    }
+
+    pub(super) fn window_permissions(&mut self, view: u64) -> Option<&mut Permissions> {
+        self.windows
+            .iter_mut()
+            .find(|w| w.panel.view == view)
+            .map(|w| &mut w.permissions)
+    }
+
+    pub(super) fn manager_view(&self) -> Option<u64> {
+        self.manager.as_ref().map(|panel| panel.view)
+    }
+
+    pub(super) fn has_action(&self, id: &str) -> bool {
+        self.actions.iter().any(|action| action.id == id)
+    }
+
     // Even the local new tab page needs an owner view for toolbar actions.
     pub(super) fn needs_tab(&self) -> bool {
         !self.actions.is_empty() || !self.shortcuts.is_empty()
@@ -63,6 +95,7 @@ impl Extensions {
     pub(super) fn panel_mut(&mut self, view: u64) -> Option<&mut Panel> {
         self.sidebars
             .iter_mut()
+            .chain(&mut self.manager)
             .chain(self.popup.iter_mut().map(|p| &mut p.panel))
             .chain(self.windows.iter_mut().map(|w| &mut w.panel))
             .find(|p| p.view == view)
@@ -98,28 +131,31 @@ impl Extensions {
 }
 
 impl Browser {
+    fn removal_view(&self) -> Option<u64> {
+        let tab = &self.tabs[self.active];
+        if tab.url == super::HISTORY && !tab.loading && !tab.crashed {
+            return tab.view;
+        }
+
+        self.extensions
+            .manager_view()
+            .filter(|_| self.manager_visible())
+    }
+
     pub(super) fn extension_event(&mut self, ctx: &Context, event: Event) {
         let owner = self.tabs[self.active].view;
+        let removal_view = self.removal_view();
         let engine = self.engine.as_mut().unwrap();
         let ext = &mut self.extensions;
         match event {
             Event::ChooseFile => ext.choose_file = true,
             Event::Prompt(prompt) => {
-                if prompt.manager.is_some()
-                    && (prompt.manager != owner || self.tabs[self.active].url != EXTENSIONS)
-                {
+                if prompt.confirm_view.is_some() && prompt.confirm_view != removal_view {
                     engine.answer_extension(&prompt, false);
                     return;
                 }
 
                 ext.prompts.push_back(prompt);
-            }
-            Event::Cancel(request) => {
-                if ext.prompts.front().is_some_and(|p| p.request == request) {
-                    ext.trusted = false;
-                }
-                ext.prompts.retain(|p| p.request != request);
-                engine.cancel_window_request(request);
             }
             Event::Actions(actions) => ext.actions = actions,
             Event::Shortcuts(keys) => ext.shortcuts = keys,
@@ -129,6 +165,14 @@ impl Browser {
                 }
 
                 ext.menu = Some(menus::OpenMenu::page(menu));
+            }
+            Event::MenuWord(view, request, word) => {
+                if let Some(menu) = &mut ext.menu
+                    && menu.data.view == view
+                    && menu.data.request == request
+                {
+                    menu.data.lookup_text = Some(word);
+                }
             }
             Event::MenuItems(request, menus) => {
                 if let Some(menu) = &mut ext.menu
@@ -215,15 +259,11 @@ impl Browser {
                 .push(PopupWindow::new(key, view, name, origin, size, focused)),
             Event::Window(request, action) => {
                 let result = self.extension_window(ctx, action);
-                let engine = self.engine.as_ref().unwrap();
-                let views: Vec<_> = self.tabs.iter().map(|tab| tab.view).collect();
-                engine.report_window(
-                    &views,
-                    self.active,
-                    self.viewport.0,
-                    ctx.input(|i| i.focused),
-                );
-                engine.answer_window(request, result.map(|()| None));
+                self.report_window(ctx);
+                self.engine
+                    .as_ref()
+                    .unwrap()
+                    .answer_window(request, result.map(|()| None));
             }
         }
     }

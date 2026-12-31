@@ -1,9 +1,6 @@
-use std::ops::Range;
-
 use eframe::egui::{
-    self, Align, Align2, Color32, DragAndDrop, FontId, Key, Layout, PointerButton, Rect,
-    ScrollArea, Sense, StrokeKind, TextEdit, Ui, UiBuilder, pos2,
-    scroll_area::ScrollBarVisibility,
+    self, Align, Align2, Color32, DragAndDrop, FontId, Layout, Rect, Sense, StrokeKind, TextEdit,
+    Ui, UiBuilder, pos2,
     text::{CCursor, CCursorRange},
     vec2,
 };
@@ -11,146 +8,16 @@ use eframe::egui::{
 use super::{
     Browser,
     icons::{self, Icon},
+    tabs::{TabGrab, tab_button},
     window,
 };
-use crate::engine::{Action, Input};
+use crate::{
+    engine::{Action, Input},
+    profile::{SidebarPosition, TabLayout},
+    ui::theme::palette,
+};
 
 const NAVY: Color32 = Color32::from_rgb(17, 39, 71);
-pub(super) const INK: Color32 = Color32::from_rgb(35, 56, 85);
-pub(super) const MUTED: Color32 = Color32::from_rgb(94, 113, 139);
-pub(super) const BAR: Color32 = Color32::from_rgb(238, 243, 249);
-pub(super) const LINE: Color32 = Color32::from_rgb(206, 217, 231);
-pub(super) const BLUE: Color32 = Color32::from_rgb(52, 119, 191);
-const GOLD: Color32 = Color32::from_rgb(255, 190, 76);
-const TAB_SPACING: f32 = 4.;
-const PINNED_WIDTH: f32 = 38.;
-const CLOSE_WIDTH: f32 = 29.;
-
-struct TabGrab {
-    offset: f32,
-}
-
-#[derive(Clone, Copy)]
-struct TabDrag {
-    from: usize,
-    to: usize,
-    left: f32,
-    released: bool,
-}
-
-impl TabDrag {
-    // Preview the order without moving tabs until release.
-    fn slot(self, i: usize) -> usize {
-        if i == self.from {
-            self.to
-        } else if self.from < i && i <= self.to {
-            i - 1
-        } else if self.to <= i && i < self.from {
-            i + 1
-        } else {
-            i
-        }
-    }
-}
-
-fn tab_button(ui: &Ui, rect: Rect, icon: Icon, label: &str, enabled: bool) -> bool {
-    let (sense, color) = if enabled {
-        (Sense::click(), BAR)
-    } else {
-        (Sense::hover(), MUTED)
-    };
-    let hit = ui.interact(rect, ui.scope_id().with(label), sense);
-    if enabled && hit.hovered() {
-        ui.painter()
-            .rect_filled(rect, 5, Color32::from_white_alpha(25));
-    }
-    icons::draw(ui.painter(), rect.center(), icon, color, 1.);
-
-    hit.on_hover_text(label).clicked()
-}
-
-fn strip(
-    ui: &mut Ui,
-    name: &str,
-    rect: Rect,
-    range: Range<usize>,
-    width: f32,
-    draw: impl FnOnce(&mut Ui, Range<usize>, f32, Rect) -> Option<Rect>,
-) {
-    let count = range.len() as f32;
-    let overflow = count > 1. && (width + TAB_SPACING) * count - TAB_SPACING > rect.width();
-    let inset = if overflow {
-        vec2((rect.width() / 6.).min(28.), 0.)
-    } else {
-        egui::Vec2::ZERO
-    };
-
-    let inner = rect.shrink2(inset);
-    let width = width.min(inner.width());
-    let stride = width + TAB_SPACING;
-    let content_width = stride * count - TAB_SPACING + 2. * inset.x;
-
-    // Accept wheel input across the whole strip, including the arrows.
-    let mut row = ui.new_child(
-        UiBuilder::new()
-            .id_salt(name)
-            .max_rect(rect)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    row.set_clip_rect(rect);
-    row.style_mut().always_scroll_the_only_direction = true;
-    row.spacing_mut().item_spacing.x = 0.;
-    row.spacing_mut().scroll.fade.strength = 0.;
-    row.spacing_mut().scroll.kinetic.rubber_band = false;
-
-    ScrollArea::horizontal()
-        .min_scrolled_width(0.)
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-        .auto_shrink([false, false])
-        .animated(ui.ctx().dragged_id().is_none())
-        .show_viewport(&mut row, |tabs, visible| {
-            if overflow {
-                let left = rect.with_max_x(inner.left());
-                let right = rect.with_min_x(inner.right());
-                let before = visible.left().clamp(0., stride);
-                let after = (content_width - visible.right()).clamp(0., stride);
-
-                for (button, icon, label, delta) in [
-                    (left, Icon::Left, "Scroll tabs left", before),
-                    (right, Icon::Right, "Scroll tabs right", -after),
-                ] {
-                    let button = button.shrink2(vec2(2., 4.));
-                    if tab_button(tabs, button, icon, label, delta.abs() > 0.5) {
-                        tabs.scroll_with_delta(vec2(delta, 0.));
-                    }
-                }
-            }
-
-            tabs.shrink_clip_rect(inner);
-            let size = vec2(content_width, rect.height());
-            let (row, _) = tabs.allocate_exact_size(size, Sense::hover());
-            let row = row.shrink2(inset).with_min_y(rect.top() + 5.);
-
-            if let Some(tab) = draw(tabs, range, width, row) {
-                tabs.scroll_to_rect(tab.expand2(inset), None);
-            }
-        });
-}
-
-fn scroll_while_dragging(ui: &Ui, x: f32, row: Rect) {
-    let clip = ui.clip_rect();
-    let edge = 24.;
-    let direction = if x < clip.left() + edge && row.left() < clip.left() {
-        1.
-    } else if x > clip.right() - edge && row.right() > clip.right() {
-        -1.
-    } else {
-        return;
-    };
-
-    let dt = ui.input(|i| i.stable_dt.min(0.05));
-    ui.scroll_with_delta(vec2(direction * 550. * dt, 0.));
-}
 
 pub(super) fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     caption_at_size(ui, rect, text, color, 13.);
@@ -208,57 +75,121 @@ pub(super) fn page_tooltip(ui: &Ui, text: &str) {
             ui.set_max_width(width);
             let font = FontId::proportional(13.);
             let line_height = ui.fonts_mut(|f| f.row_height(&font));
-            let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, INK, width);
+            let mut job =
+                egui::text::LayoutJob::simple(text.to_owned(), font, palette(ui).ink, width);
             job.wrap.max_rows = (bounds.height() / line_height).clamp(1., 24.) as usize;
 
             ui.add(egui::Label::new(job).wrap().show_tooltip_when_elided(false));
         });
 }
 
-impl Browser {
-    pub(super) fn chrome(&mut self, ui: &mut Ui) -> Rect {
-        let area = ui.max_rect();
-        let row = |y: f32, height: f32| {
-            Rect::from_min_size(area.min + vec2(0., y), vec2(area.width(), height))
-        };
-        let tabs = row(0., window::HEIGHT);
-        let controls = row(tabs.height(), 46.);
-        let bar = row(
-            tabs.height() + controls.height(),
-            if self.show_bookmark_bar() { 30. } else { 0. },
-        );
-        ui.painter().rect_filled(tabs, 0, NAVY);
-        ui.painter().rect_filled(controls.union(bar), 0, BAR);
-        ui.painter()
-            .hline(bar.x_range(), bar.bottom() - 0.5, (1., LINE));
+fn take_row(area: &mut Rect, height: f32) -> Rect {
+    let row = area.with_max_y(area.top() + height);
+    area.min.y = row.bottom();
 
-        self.app_menu(ui, tabs);
-        let mut strip = tabs
-            .with_min_x(tabs.left() + window::TAB_GAP.end)
-            .with_max_x(tabs.right() - window::RESERVED_WIDTH);
+    row
+}
+
+impl Browser {
+    pub(super) fn chrome(&mut self, ui: &mut Ui) -> (Rect, Rect) {
+        let appearance = self.preferences.data.appearance;
+        let vertical = appearance.layout != TabLayout::Top;
+        let right = appearance.layout == TabLayout::Side
+            && appearance.sidebar_position == SidebarPosition::Right;
+
+        let mut page = ui.max_rect();
+        let title = take_row(&mut page, window::HEIGHT);
+        ui.painter().rect_filled(title, 0, NAVY);
+        self.app_menu(ui, title);
+
+        let mut strip = title
+            .with_min_x(title.left() + window::TAB_GAP.end)
+            .with_max_x(title.right() - window::RESERVED_WIDTH);
         if self.private {
             caption(ui, strip, "Private", Color32::WHITE);
             strip.min.x += 54.;
         }
 
-        let end = self.tab_strip(ui, strip);
+        let end = if vertical {
+            let toggle =
+                Rect::from_center_size(strip.left_center() + vec2(15., 0.), vec2(30., 30.));
+            let label = if self.preferences.data.sidebar_collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            };
+            if tab_button(ui, toggle, Icon::Sidebar(right), label, true) {
+                let mut prefs = self.preferences.data.clone();
+                prefs.sidebar_collapsed = !prefs.sidebar_collapsed;
+                self.save_preferences(prefs);
+            }
+            let title = strip.with_min_x(toggle.right() + 12.);
+            caption(ui, title, self.tabs[self.active].label(), Color32::WHITE);
 
-        self.controls(ui, controls);
-        self.reveal_tab = false;
+            toggle.right()
+        } else {
+            self.tab_strip(ui, strip, false)
+        };
 
-        if bar.height() > 0. {
-            self.bookmark_strip(ui, bar);
+        let collapsed = self.preferences.data.sidebar_collapsed;
+        let stacked = appearance.layout == TabLayout::Sidebar && !collapsed;
+        if !stacked {
+            self.toolbar(ui, &mut page, false);
         }
 
-        let mut height = tabs.height() + controls.height() + bar.height();
+        if vertical {
+            let expanded = (page.width() * 0.22).clamp(190., 260.);
+            let width = if collapsed { 50. } else { expanded };
+            let side = |area: Rect, width| {
+                if right {
+                    area.with_min_x(area.right() - width)
+                } else {
+                    area.with_max_x(area.left() + width)
+                }
+            };
+            let mut sidebar = side(page, width);
+            let overlay = side(page, expanded);
+            if right {
+                page.max.x = sidebar.left();
+            } else {
+                page.min.x = sidebar.right();
+            }
+
+            if stacked {
+                self.toolbar(ui, &mut sidebar, true);
+            }
+            ui.painter().rect_filled(sidebar, 0, NAVY);
+
+            self.sidebar_hovered =
+                collapsed && appearance.expand_on_hover && self.hovering_tabs(ui, sidebar, overlay);
+
+            if self.sidebar_hovered {
+                egui::Area::new(egui::Id::unique("expanded vertical tabs"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(overlay.min)
+                    .movable(false)
+                    .fade_in(false)
+                    .sense(Sense::hover())
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_size(overlay.size());
+                        ui.painter().rect_filled(overlay, 0, NAVY);
+                        self.tab_strip(ui, overlay.shrink(6.), true);
+                    });
+            } else {
+                self.tab_strip(ui, sidebar.shrink(6.), true);
+            }
+        } else {
+            self.sidebar_hovered = false;
+        }
+        self.reveal_tab = false;
+
         if let Some(message) = self.error.as_deref() {
-            let warning = row(height, 34.);
-            ui.painter()
-                .rect_filled(warning, 0, Color32::from_rgb(255, 241, 213));
+            let warning = take_row(&mut page, 34.);
+            ui.painter().rect_filled(warning, 0, palette(ui).warning);
             let rect = warning
                 .shrink2(vec2(12., 0.))
                 .with_max_x(warning.right() - 40.);
-            caption(ui, rect, message, INK);
+            caption(ui, rect, message, palette(ui).ink);
             ui.interact(rect, ui.scope_id().with("notice"), Sense::hover())
                 .on_hover_text(message);
 
@@ -273,271 +204,44 @@ impl Browser {
             {
                 self.error = None;
             }
-            height += warning.height();
         }
-        ui.allocate_space(vec2(area.width(), height));
 
-        tabs.with_min_x(end)
+        (title.with_min_x(end), page)
     }
 
-    fn tab_drag(&self, ui: &Ui, range: &Range<usize>, row: Rect, width: f32) -> Option<TabDrag> {
-        let ctx = ui.ctx();
-        let id = ctx.dragged_id().or_else(|| ctx.drag_stopped_id())?;
-        let from = range
-            .clone()
-            .find(|&i| ui.scope_id().with(self.tabs[i].id) == id)?;
-        let hit = ctx.read_response(id)?;
-        let released = hit.drag_stopped_by(PointerButton::Primary);
-        if !released && !hit.dragged_by(PointerButton::Primary) {
-            return None;
+    fn hovering_tabs(&self, ui: &Ui, sidebar: Rect, overlay: Rect) -> bool {
+        if !self.sidebar_hovered {
+            return !self.blocked(ui.ctx()) && ui.rect_contains_pointer(sidebar);
         }
 
-        let pointer = hit.interact_pointer_pos()?;
-        let offset = if let Some(grab) = DragAndDrop::payload::<TabGrab>(ctx) {
-            grab.offset
-        } else {
-            let origin = ui.input(|i| i.pointer.press_origin())?;
-            let over_close = from >= self.pinned && origin.x >= hit.rect.right() - CLOSE_WIDTH;
-            if over_close || (pointer.x - origin.x).abs() < 4. {
-                return None;
-            }
+        ui.ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| overlay.contains(p))
+            || egui::Popup::is_any_open(ui.ctx())
+            || DragAndDrop::has_payload_of_type::<TabGrab>(ui.ctx())
+    }
 
-            let offset = origin.x - hit.rect.left();
-            DragAndDrop::set_payload(ctx, TabGrab { offset });
-
-            offset
-        };
-
-        if !released {
-            scroll_while_dragging(ui, pointer.x, row);
-        }
-
-        let visible = row.intersect(ui.clip_rect());
-        let left = (pointer.x - offset).clamp(
-            visible.left(),
-            (visible.right() - width).max(visible.left()),
+    fn toolbar(&mut self, ui: &mut Ui, area: &mut Rect, stacked: bool) {
+        let controls = take_row(area, if stacked { 86. } else { 46. });
+        let bookmarks = take_row(area, if self.show_bookmark_bar() { 30. } else { 0. });
+        ui.painter()
+            .rect_filled(controls.union(bookmarks), 0, palette(ui).bar);
+        ui.painter().hline(
+            bookmarks.x_range(),
+            bookmarks.bottom() - 0.5,
+            (1., palette(ui).line),
         );
-        let stride = width + TAB_SPACING;
-        let slot = ((left - row.left()) / stride).round() as usize;
-        let to = range.start + slot.min(range.len() - 1);
 
-        Some(TabDrag {
-            from,
-            to,
-            left,
-            released,
-        })
+        self.controls(ui, controls, stacked);
+        if bookmarks.height() > 0. {
+            self.bookmark_strip(ui, bookmarks);
+        }
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui, area: Rect) -> f32 {
-        let pinned_count = self.pinned;
-        let count = self.tabs.len() - pinned_count;
-        let space = area.width() - 42.;
-        let pinned_width = (self.pinned as f32 * (PINNED_WIDTH + TAB_SPACING)).min(if count > 0 {
-            space * 0.5
-        } else {
-            space
-        });
-        let width = ((space - pinned_width) / count.max(1) as f32 - TAB_SPACING).clamp(112., 216.);
-        let split = area.left() + pinned_width;
-        let right = (split + (width + TAB_SPACING) * count as f32).min(area.right() - 40.);
-        let mut select = None;
-        let mut close = None;
-        let mut pin = None;
-        let mut reorder = None;
-
-        let mut draw_tabs = |ui: &mut Ui, range: Range<usize>, width: f32, row: Rect| {
-            let mut reveal = None;
-            let stride = width + TAB_SPACING;
-            let drag = self.tab_drag(ui, &range, row, width);
-            reorder = drag.or(reorder);
-
-            let source = drag.map(|d| d.from);
-            let moving = drag.filter(|d| !d.released);
-            let duration = if moving.is_some() { 0.1 } else { 0. };
-
-            // Paint the moving tab last so it passes over its neighbors.
-            let start = range.start;
-            for i in range.filter(|&i| Some(i) != source).chain(source) {
-                let tab = &self.tabs[i];
-                let pinned = i < self.pinned;
-                let slot = drag.map_or(i, |d| d.slot(i)) - start;
-                let animation = ui.scope_id().with(("slot", i));
-                let position = ui
-                    .ctx()
-                    .animate_value_with_time(animation, slot as f32, duration);
-                let left = match moving {
-                    Some(d) if i == d.from => d.left,
-                    _ => row.left() + position * stride,
-                };
-                let rect = Rect::from_min_size(pos2(left, row.top()), vec2(width, row.height()));
-                let hit = ui.interact(rect, ui.scope_id().with(tab.id), Sense::click_and_drag());
-
-                let active = source.unwrap_or(self.active) == i;
-                let close_at = rect.right_center() - vec2(15., 0.);
-                let over_close = !pinned
-                    && drag.is_none()
-                    && hit
-                        .hover_pos()
-                        .is_some_and(|p| p.x >= rect.right() - CLOSE_WIDTH);
-                let color = if active { INK } else { BAR };
-                let p = ui.painter();
-                let fill = if active {
-                    BAR
-                } else if hit.hovered() {
-                    Color32::from_rgb(51, 78, 111)
-                } else {
-                    Color32::from_rgb(32, 57, 91)
-                };
-                p.rect_filled(
-                    rect,
-                    egui::CornerRadius {
-                        nw: 7,
-                        ne: 7,
-                        sw: 0,
-                        se: 0,
-                    },
-                    fill,
-                );
-
-                let marker = if pinned {
-                    rect.center()
-                } else {
-                    rect.left_center() + vec2(15., 0.)
-                };
-                if tab.loading {
-                    egui::Spinner::new()
-                        .size(13.)
-                        .color(if active { BLUE } else { GOLD })
-                        .paint_at(ui, Rect::from_center_size(marker, vec2(14., 14.)));
-                } else if let Some(icon) = tab
-                    .favicon
-                    .as_ref()
-                    .and_then(|icon| icon.texture(ui.ctx()))
-                    .or_else(|| (tab.url.is_empty() || tab.is_settings()).then_some(&self.icon))
-                {
-                    p.image(
-                        icon.id(),
-                        Rect::from_center_size(marker, vec2(16., 16.)),
-                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
-                } else {
-                    icons::draw(
-                        p,
-                        marker,
-                        Icon::Globe,
-                        if active { BLUE } else { LINE },
-                        0.8,
-                    );
-                }
-
-                if !pinned {
-                    if width > 2. * CLOSE_WIDTH {
-                        caption(ui, rect.shrink2(vec2(CLOSE_WIDTH, 0.)), tab.label(), color);
-                    }
-                    if over_close {
-                        p.circle_filled(close_at, 10., Color32::from_black_alpha(32));
-                    }
-                    icons::draw(p, close_at, Icon::Close, color, 0.77);
-                }
-
-                hit.context_menu(|ui| {
-                    if ui
-                        .button(if pinned { "Unpin tab" } else { "Pin tab" })
-                        .clicked()
-                    {
-                        pin = Some(i);
-                        ui.close();
-                    }
-                    if ui.button("Close tab").clicked() {
-                        close = Some(i);
-                        ui.close();
-                    }
-                    if let (Some(engine), Some(view)) = (&mut self.engine, tab.view) {
-                        super::extensions::menus::chrome_items(
-                            ui,
-                            &mut self.extensions.menu,
-                            engine,
-                            view,
-                            None,
-                        );
-                    }
-                });
-
-                if hit.middle_clicked() || hit.clicked() && over_close {
-                    close = Some(i);
-                } else if hit.clicked() {
-                    select = Some(i);
-                }
-
-                if active && moving.is_none() {
-                    let state = (ui.clip_rect().width(), tab.id);
-                    if self.reveal_tab
-                        || self.tab_strip_state != state
-                        || hit.drag_stopped()
-                        || select == Some(i)
-                    {
-                        reveal = Some(rect);
-                    }
-                    self.tab_strip_state = state;
-                }
-
-                if drag.is_none() {
-                    hit.on_hover_text(tab.label());
-                }
-            }
-
-            reveal
-        };
-
-        if pinned_count > 0 {
-            strip(
-                ui,
-                "pinned",
-                area.with_max_x(split),
-                0..pinned_count,
-                PINNED_WIDTH,
-                &mut draw_tabs,
-            );
-        }
-        if count > 0 {
-            strip(
-                ui,
-                "tabs",
-                area.with_min_x(split).with_max_x(right),
-                pinned_count..pinned_count + count,
-                width,
-                draw_tabs,
-            );
-        }
-
-        if let Some(i) = close {
-            self.close(i);
-        } else if let Some(i) = pin {
-            self.toggle_pin(i);
-        } else if let Some(drag) = reorder {
-            if drag.from != self.active {
-                self.select(drag.from);
-            }
-            if drag.released && drag.from != drag.to {
-                self.move_tab(drag.from, drag.to);
-            }
-        } else if let Some(i) = select {
-            self.select(i);
-        }
-
-        let add = Rect::from_center_size(pos2(right + 19., area.center().y + 1.), vec2(30., 30.));
-        if tab_button(ui, add, Icon::Plus, "New tab  ·  Ctrl+T", true) {
-            self.new_tab();
-        }
-
-        add.right()
-    }
-
-    fn controls(&mut self, ui: &mut Ui, area: Rect) {
+    fn controls(&mut self, ui: &mut Ui, mut area: Rect, stacked: bool) {
         let ctx = ui.ctx().clone();
-        let at = |x| Rect::from_center_size(pos2(x, area.center().y), vec2(31., 31.));
+        let buttons = take_row(&mut area, 46.);
+        let at = |x| Rect::from_center_size(pos2(x, buttons.center().y), vec2(31., 31.));
         let tab = &self.tabs[self.active];
         let loading = tab.loading;
         let reload = if loading {
@@ -563,50 +267,71 @@ impl Browser {
                 !tab.url.is_empty() && !tab.is_settings(),
             ),
         ] {
-            if icons::button(ui, at(x), icon, hint, enabled).clicked() {
+            if icons::button(ui, at(buttons.left() + x), icon, hint, enabled).clicked() {
                 self.act(&ctx, action);
             }
         }
 
-        self.downloads_button(ui, at(area.right() - 26.));
-        let right = self.extension_toolbar(ui, area.with_max_x(area.right() - 36.));
-        let field = area
-            .shrink2(vec2(0., 6.))
-            .with_min_x(114.)
-            .with_max_x(right);
+        self.downloads_button(ui, at(buttons.right() - 26.));
+        let right = self.extension_toolbar(ui, buttons.with_max_x(buttons.right() - 36.), stacked);
+        let field = if stacked {
+            area.shrink2(vec2(9., 0.)).with_max_y(area.bottom() - 6.)
+        } else {
+            buttons
+                .shrink2(vec2(0., 6.))
+                .with_min_x(buttons.left() + 114.)
+                .with_max_x(right)
+        };
+        let at = |x| Rect::from_center_size(pos2(x, field.center().y), vec2(31., 31.));
         let id = Self::address_id();
         let editing = ctx.memory(|m| m.has_focus(id)) || self.focus_address;
-        ui.painter().rect_filled(field, 9, Color32::WHITE);
+        ui.painter().rect_filled(field, 9, palette(ui).surface);
         ui.painter().rect_stroke(
             field,
             9,
-            if editing { (1.5, BLUE) } else { (1., LINE) },
+            if editing {
+                (1.5, palette(ui).blue)
+            } else {
+                (1., palette(ui).line)
+            },
             StrokeKind::Inside,
         );
-        icons::draw(
-            ui.painter(),
-            field.left_center() + vec2(17., 0.),
-            if self.address.is_empty() {
+        let tab = &self.tabs[self.active];
+        let site = at(field.left() + 17.);
+        if let (Some(engine), Some(view)) = (&self.engine, tab.view)
+            && !tab.crashed
+            && !self.address.is_empty()
+            && tab.permissions.site.origin.is_some()
+        {
+            tab.permissions
+                .site_button(ui, site, engine, view, &tab.url);
+        } else {
+            let icon = if self.address.is_empty() {
                 Icon::Search
             } else {
                 Icon::Globe
-            },
-            MUTED,
-            0.82,
-        );
+            };
+            icons::draw(ui.painter(), site.center(), icon, palette(ui).muted, 0.82);
+        }
 
         let mut text_rect = field.shrink2(vec2(34., 0.));
         if self.passwords.has_site_prompt() {
             let key = at(field.right() - 50.);
             text_rect.max.x = key.left() - 2.;
-            ui.painter()
-                .rect_filled(key, 7., Color32::from_rgb(218, 235, 255));
+            ui.painter().rect_filled(key, 7., palette(ui).selected);
             if icons::button(ui, key, Icon::Key, "Dismiss password prompt", true).clicked() {
                 self.passwords.close_site(&mut self.tabs[self.active]);
             }
         }
         if self.reveal_tab && !self.focus_address {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
+        }
+
+        if editing
+            && !self.blocked(&ctx)
+            && let Some(url) = self.suggestions.handle_keys(&ctx, &mut self.address)
+        {
+            self.navigate(&ctx, &url);
         }
 
         let mut child = ui.new_child(
@@ -622,12 +347,13 @@ impl Browser {
             } else {
                 "Enter an address"
             })
-            .text_color(INK)
+            .text_color(palette(ui).ink)
             .font(FontId::proportional(15.))
             .desired_width(text_rect.width())
             .show(&mut child);
 
         if self.focus_address || edit.response.gained_focus() {
+            self.suggestions = Default::default();
             self.focus_address = false;
             edit.response.request_focus();
             edit.state.cursor.set_char_range(Some(CCursorRange::two(
@@ -637,24 +363,20 @@ impl Browser {
             edit.state.store(&ctx, id);
         }
 
-        if edit.response.lost_focus() {
-            if ctx.input(|i| i.key_pressed(Key::Enter)) && !self.address.trim().is_empty() {
-                self.navigate(&ctx, &self.address.clone());
-            } else {
-                self.address.clone_from(&self.tabs[self.active].url);
-            }
-        }
+        self.address_input(field, &edit.response);
 
         let tab = &self.tabs[self.active];
         let saved = self.bookmarks.data.find(&tab.url).is_some();
         let label = if saved {
-            "Remove bookmark  ·  Ctrl+D"
+            "Edit bookmark  ·  Ctrl+D"
         } else {
             "Bookmark this page  ·  Ctrl+D"
         };
+        let star = at(field.right() - 18.);
+        self.bookmark_ui.star = star.right_bottom();
         if icons::button(
             ui,
-            at(field.right() - 18.),
+            star,
             Icon::Star(saved),
             label,
             !tab.url.is_empty() && !tab.is_settings(),
@@ -673,7 +395,7 @@ impl Browser {
         let tab = &self.tabs[self.active];
         let view = tab.view;
         let p = ui.painter().with_clip_rect(rect);
-        p.rect_filled(rect, 0, Color32::WHITE);
+        p.rect_filled(rect, 0, palette(ui).surface);
 
         let changed = view != self.shown;
         if changed {
@@ -687,7 +409,7 @@ impl Browser {
         }
 
         if tab.is_local_settings() {
-            self.settings_page(ui);
+            self.settings_page(ui, forward, page_had_keys);
             return;
         }
 
@@ -697,18 +419,18 @@ impl Browser {
                 Align2::CENTER_CENTER,
                 "Page stopped. Press Ctrl+R to reload.",
                 FontId::proportional(16.),
-                INK,
+                palette(ui).ink,
             );
             return;
         }
 
         let blocked = self.blocked(ctx);
         let keyboard = !blocked
-            && !self.editing_chrome(ctx)
+            && !ctx.egui_wants_keyboard_input()
             && !self.extensions.sidebar_keyboard()
             && ctx.input(|i| i.focused);
         if tab.url.is_empty() {
-            p.rect_filled(rect, 0, Color32::from_rgb(249, 251, 254));
+            p.rect_filled(rect, 0, palette(ui).page);
             let center = rect.center() - vec2(0., rect.height() * 0.1);
             p.image(
                 self.icon.id(),
@@ -721,7 +443,7 @@ impl Browser {
                 Align2::CENTER_CENTER,
                 "Janua",
                 FontId::proportional(32.),
-                NAVY,
+                palette(ui).ink,
             );
         }
 
@@ -737,10 +459,18 @@ impl Browser {
             self.viewport = (size, scale);
         }
 
-        if changed || keyboard != self.focused {
-            self.focused = keyboard;
-            engine.focus(view, keyboard);
+        // An input's context menu takes keystrokes without blurring the field.
+        let edit_menu = self
+            .extensions
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.data.view == view && menu.data.editable);
+        let focused = keyboard || (edit_menu && self.focused && ctx.input(|i| i.focused));
+        if changed || focused != self.focused {
+            self.focused = focused;
+            engine.focus(view, focused);
         }
+
         if tab.url.is_empty() {
             return;
         }
@@ -785,8 +515,8 @@ impl Browser {
                         24.,
                     ),
                 );
-                p.rect_filled(hover, 3, BAR);
-                caption(ui, hover.shrink2(vec2(6., 0.)), &tab.hover, INK);
+                p.rect_filled(hover, 3, palette(ui).bar);
+                caption(ui, hover.shrink2(vec2(6., 0.)), &tab.hover, palette(ui).ink);
             }
 
             page_tooltip(ui, &tab.tooltip);

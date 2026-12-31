@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use super::Event;
 
 const HOST: &str = "org.janua.passwords";
-pub(super) const EXTENSION: &str = "passwords@janua.local";
+pub(crate) const EXTENSION: &str = "passwords@janua.local";
 const CHANNEL: &str = "JANUA_PASSWORD_CHANNEL";
 const TOKEN: &str = "JANUA_PASSWORD_TOKEN";
 

@@ -1,11 +1,15 @@
 use std::{
+    fmt::Write as _,
     fs::File,
     io,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
+use aws_lc_rs::{digest, pbkdf2};
 use aws_lc_sqlcipher as _;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use keyring_core::api::CredentialStoreApi;
 use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 use tempfile::NamedTempFile;
@@ -132,6 +136,24 @@ fn open(path: &Path, key: &str, flags: OpenFlags) -> Result<Connection> {
     Ok(db)
 }
 
+fn credential(path: &Path) -> Result<keyring_core::Entry> {
+    let hash = digest::digest(&digest::SHA256, path.as_os_str().as_encoded_bytes());
+    let profile = URL_SAFE_NO_PAD.encode(hash.as_ref());
+
+    #[cfg(windows)]
+    let (store, options) = (
+        windows_native_keyring_store::Store::new()?,
+        [("persistence", "Local")].into(),
+    );
+    #[cfg(target_os = "linux")]
+    let (store, options) = (
+        zbus_secret_service_keyring_store::Store::new()?,
+        [("label", "Janua Passwords")].into(),
+    );
+
+    Ok(store.build("Janua Passwords", &profile, Some(&options))?)
+}
+
 const MIN_PRIMARY_CHARS: usize = 6;
 
 pub fn primary_password_hint() -> String {
@@ -175,6 +197,56 @@ impl Vault {
             db,
             path: path.to_owned(),
         })
+    }
+
+    pub fn unlock_remembered(path: &Path) -> Result<Self> {
+        let key = Zeroizing::new(credential(path)?.get_secret()?);
+
+        Self::unlock(path, str::from_utf8(&key)?)
+    }
+
+    pub fn remember(&self, password: &str) -> Result<()> {
+        ensure!(!password.is_empty(), "Enter the primary password.");
+
+        // Derive and verify the vault-specific SQLCipher key before saving it.
+        let algorithm: String = self.db.pragma_query_one(None, "cipher_kdf_algorithm")?;
+        ensure!(
+            algorithm == "PBKDF2_HMAC_SHA512",
+            "Unsupported vault key format."
+        );
+        let iterations: String = self.db.pragma_query_one(None, "kdf_iter")?;
+        let salt: String = self.db.pragma_query_one(None, "cipher_salt")?;
+        let salt: Vec<u8> = self.db.query_row("SELECT unhex(?)", [salt], |r| r.get(0))?;
+
+        let mut bytes = Zeroizing::new([0; 32]);
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA512,
+            iterations.parse()?,
+            &salt,
+            password.as_bytes(),
+            &mut *bytes,
+        );
+
+        let mut key = Zeroizing::new(String::with_capacity(67));
+        key.push_str("x'");
+        for byte in bytes.iter() {
+            write!(key, "{byte:02x}")?;
+        }
+        key.push('\'');
+        open(&self.path, &key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+
+        let entry = credential(&self.path).context("Could not access the system keyring.")?;
+
+        entry
+            .set_secret(key.as_bytes())
+            .context("Could not save the unlock key in the system keyring.")
+    }
+
+    pub fn forget(&self) -> Result<()> {
+        match credential(&self.path)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn change_key(&mut self, current: &str, new: &str) -> Result<()> {

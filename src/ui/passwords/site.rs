@@ -2,20 +2,20 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use eframe::egui::{
-    self, Align2, Area, Color32, Frame, Id, Key, Order, Pos2, Rect, RichText, ScrollArea, Ui, Vec2,
-    pos2, vec2,
+    self, Align2, Area, Frame, Id, Key, Order, Pos2, Rect, RichText, ScrollArea, Ui, Vec2, pos2,
+    vec2,
 };
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{BLUE, INK, Icon, LINE, MUTED, Manager, PasswordUi, button, field, icons, primary};
+use super::{Icon, Manager, PasswordUi, button, field, icons, primary};
 use crate::{
     engine::{
         Engine,
         logins::{Fill, Form, FormAction},
     },
     passwords::Entry,
-    ui::Tab,
+    ui::{Tab, theme::palette},
 };
 
 const LIFETIME: Duration = Duration::from_secs(90);
@@ -200,7 +200,7 @@ impl PasswordUi {
         let (Some(view), Some(login)) = (tab.view, &tab.login) else {
             return;
         };
-        if login.dismissed || !matches_site(&tab.url, &login.origin) {
+        if self.opening.is_some() || login.dismissed || !matches_site(&tab.url, &login.origin) {
             return;
         }
 
@@ -275,8 +275,8 @@ impl PasswordUi {
             .movable(false)
             .show(ctx, |ui| {
                 Frame::popup(ui.style())
-                    .fill(Color32::WHITE)
-                    .stroke((1., LINE))
+                    .fill(palette(ui).surface)
+                    .stroke((1., palette(ui).line))
                     .corner_radius(11.)
                     .inner_margin(15)
                     .show(ui, |ui| {
@@ -284,7 +284,7 @@ impl PasswordUi {
                         ui.set_max_height(size.y - 32.);
                         ui.spacing_mut().item_spacing.y = 8.;
                         ui.spacing_mut().button_padding = vec2(12., 6.);
-                        ui.visuals_mut().override_text_color = Some(INK);
+                        ui.visuals_mut().override_text_color = Some(palette(ui).ink);
 
                         ScrollArea::vertical().show(ui, |ui| {
                             close = prompt.header(ui);
@@ -329,8 +329,11 @@ impl PasswordUi {
         });
         close |= click && !inside && (!choosing || prompt.unlocking);
 
-        if inside && click || capture && ctx.input(|i| !i.events.is_empty()) {
+        if inside && click || (capture || pointer_event) && ctx.input(|i| !i.events.is_empty()) {
             prompt.since = Instant::now();
+            if let Some(manager) = &mut self.manager {
+                manager.activity = prompt.since;
+            }
         }
 
         self.prompt = Some(prompt);
@@ -383,8 +386,18 @@ impl Prompt {
         let close = ui
             .horizontal(|ui| {
                 let (icon, _) = ui.allocate_exact_size(vec2(23., 23.), egui::Sense::hover());
-                icons::draw(ui.painter(), icon.center(), Icon::Key, BLUE, 0.9);
-                ui.label(RichText::new("Janua Passwords").strong().color(BLUE));
+                icons::draw(
+                    ui.painter(),
+                    icon.center(),
+                    Icon::Key,
+                    palette(ui).blue,
+                    0.9,
+                );
+                ui.label(
+                    RichText::new("Janua Passwords")
+                        .strong()
+                        .color(palette(ui).blue),
+                );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(24., 24.), egui::Sense::hover());
@@ -500,7 +513,7 @@ fn choose(
     }
 
     ui.colored_label(
-        MUTED,
+        palette(ui).muted,
         if username_only {
             "Choose a username"
         } else {

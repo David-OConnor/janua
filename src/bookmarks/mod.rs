@@ -1,22 +1,71 @@
 pub mod html;
 
-use std::collections::HashMap;
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use anyhow::{Result, ensure};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::favicon::Favicon;
 
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub struct Dates {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
+}
+
+impl Dates {
+    pub fn now() -> Self {
+        let now = Utc::now().timestamp();
+
+        Self {
+            added: Some(now),
+            modified: Some(now),
+        }
+    }
+}
 
 /// A bookmarked website.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Bookmark {
-    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(alias = "title")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page_title: String,
     pub url: String,
+    #[serde(flatten)]
+    pub dates: Dates,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Favicon>,
+}
+
+impl Bookmark {
+    pub fn normalized_url(&self) -> Cow<'_, str> {
+        // Older bookmarks may omit the slash after the host.
+        if let Some((_, tail)) = self.url.split_once("://")
+            && !tail.contains('/')
+            && let Ok(url) = Url::parse(&self.url)
+        {
+            return Cow::Owned(url.into());
+        }
+
+        Cow::Borrowed(&self.url)
+    }
+
+    pub fn matches_url(&self, url: &str) -> bool {
+        self.url == url
+            || (url.strip_suffix('/') == Some(self.url.as_str()) && self.normalized_url() == url)
+    }
 }
 
 /// An item to be displayed with bookmarks.
@@ -25,16 +74,71 @@ pub struct Bookmark {
 pub enum Item {
     Link(Bookmark),
     /// A folder which holds sub-items (Bookmarks, folder etc).
-    Folder { title: String, children: Vec<Item> },
+    Folder {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+        title: String,
+        #[serde(flatten)]
+        dates: Dates,
+        children: Vec<Item>,
+    },
     Separator,
 }
 
 impl Item {
-    pub fn title(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self {
-            Self::Link(link) => &link.title,
+            Self::Link(link) => &link.name,
             Self::Folder { title, .. } => title,
             Self::Separator => "Separator",
+        }
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Self::Link(link) => Some(&link.url),
+            _ => None,
+        }
+    }
+
+    pub fn dates(&self) -> Dates {
+        match self {
+            Self::Link(link) => link.dates,
+            Self::Folder { dates, .. } => *dates,
+            Self::Separator => Dates::default(),
+        }
+    }
+
+    fn stamp(&mut self, new: bool) {
+        let dates = match self {
+            Self::Link(link) => &mut link.dates,
+            Self::Folder { dates, .. } => dates,
+            Self::Separator => return,
+        };
+
+        dates.modified = Some(Utc::now().timestamp());
+        if new {
+            dates.added = dates.modified;
+        }
+    }
+
+    /// Copies get new IDs on the next sync.
+    pub fn duplicate(&self, dates: Dates) -> Self {
+        match self {
+            Self::Link(link) => Self::Link(Bookmark {
+                id: String::new(),
+                dates,
+                ..link.clone()
+            }),
+            Self::Folder {
+                title, children, ..
+            } => Self::Folder {
+                id: String::new(),
+                title: title.clone(),
+                dates,
+                children: children.iter().map(|item| item.duplicate(dates)).collect(),
+            },
+            Self::Separator => Self::Separator,
         }
     }
 }
@@ -65,7 +169,7 @@ impl From<BookmarkFile> for Bookmarks {
     }
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Location {
     bar: bool,
     indices: Vec<usize>,
@@ -105,13 +209,74 @@ impl Location {
         self.bar == other.bar && other.indices.starts_with(&self.indices)
     }
 
-    pub fn label(&self, bookmarks: &Bookmarks) -> String {
-        let mut label = if self.bar {
+    pub fn depth(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub fn has_selected_parent(&self, selected: &HashSet<Self>) -> bool {
+        let mut parent = self.clone();
+        while parent.indices.pop().is_some() {
+            if selected.contains(&parent) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn shift_after_removal(&mut self, removed: &Self) {
+        let (parent, index) = removed.split();
+        if parent.contains(self)
+            && let Some(i) = self.indices.get_mut(parent.depth())
+            && *i > index
+        {
+            *i -= 1;
+        }
+    }
+
+    /// Track a folder through a removal or move. The destination is after removal.
+    pub fn relocated(mut self, sources: &[Self], destination: Option<&Self>) -> Option<Self> {
+        for (offset, source) in sources.iter().enumerate().rev() {
+            if source.contains(&self) {
+                let (parent, index) = destination?.split();
+                let mut moved = parent.child(index + offset);
+                moved
+                    .indices
+                    .extend_from_slice(&self.indices[source.depth()..]);
+
+                return Some(moved);
+            }
+
+            self.shift_after_removal(source);
+        }
+
+        if let Some(destination) = destination {
+            let (parent, index) = destination.split();
+            if parent.contains(&self)
+                && let Some(i) = self.indices.get_mut(parent.depth())
+                && *i >= index
+            {
+                *i += sources.len();
+            }
+        }
+
+        Some(self)
+    }
+
+    fn root_name(&self) -> &'static str {
+        if self.bar {
             "Bookmarks bar"
         } else {
             "Bookmarks menu"
         }
-        .to_owned();
+    }
+
+    pub fn folder_name<'a>(&self, bookmarks: &'a Bookmarks) -> &'a str {
+        bookmarks.item(self).map_or(self.root_name(), Item::name)
+    }
+
+    pub fn label(&self, bookmarks: &Bookmarks) -> String {
+        let mut label = self.root_name().to_owned();
         let mut items = if self.bar {
             &bookmarks.bar
         } else {
@@ -119,7 +284,10 @@ impl Location {
         };
 
         for &i in &self.indices {
-            if let Item::Folder { title, children } = &items[i] {
+            if let Item::Folder {
+                title, children, ..
+            } = &items[i]
+            {
                 label.push_str(" / ");
                 label.push_str(title);
                 items = children;
@@ -131,6 +299,15 @@ impl Location {
 }
 
 impl Bookmarks {
+    pub fn entries(&self, folder: &Location) -> &[Item] {
+        match self.item(folder) {
+            Some(Item::Folder { children, .. }) => children,
+            _ if folder == &Location::BAR => &self.bar,
+            _ if folder == &Location::MENU => &self.menu,
+            _ => unreachable!("Location must point to a folder"),
+        }
+    }
+
     pub fn item(&self, location: &Location) -> Option<&Item> {
         let (last, path) = location.indices.split_last()?;
         let mut items = if location.bar { &self.bar } else { &self.menu };
@@ -152,32 +329,50 @@ impl Bookmarks {
         }
     }
 
-    pub fn update_icons(&mut self, mut update: impl FnMut(&Bookmark) -> Option<Favicon>) -> usize {
-        fn walk(
-            items: &mut [Item],
-            update: &mut impl FnMut(&Bookmark) -> Option<Favicon>,
-        ) -> usize {
-            let mut count = 0;
+    fn for_each_link_mut(&mut self, mut update: impl FnMut(&mut Bookmark)) {
+        fn walk(items: &mut [Item], update: &mut impl FnMut(&mut Bookmark)) {
             for item in items {
                 match item {
-                    Item::Link(link) => {
-                        if let Some(icon) = update(link) {
-                            link.icon = Some(icon);
-                            count += 1;
-                        }
-                    }
-                    Item::Folder { children, .. } => count += walk(children, update),
+                    Item::Link(link) => update(link),
+                    Item::Folder { children, .. } => walk(children, update),
                     Item::Separator => {}
                 }
             }
-
-            count
         }
 
-        walk(&mut self.bar, &mut update) + walk(&mut self.menu, &mut update)
+        walk(&mut self.bar, &mut update);
+        walk(&mut self.menu, &mut update);
     }
 
-    pub fn restore_icons(&mut self, source: &Self) -> usize {
+    pub fn with_updated_links(
+        &self,
+        needs_update: impl Fn(&Bookmark) -> bool,
+        update: impl Fn(&mut Bookmark),
+    ) -> Option<Self> {
+        fn any(items: &[Item], needs_update: &impl Fn(&Bookmark) -> bool) -> bool {
+            items.iter().any(|item| match item {
+                Item::Link(link) => needs_update(link),
+                Item::Folder { children, .. } => any(children, needs_update),
+                Item::Separator => false,
+            })
+        }
+
+        if !any(&self.bar, &needs_update) && !any(&self.menu, &needs_update) {
+            return None;
+        }
+
+        let mut data = self.clone();
+        data.for_each_link_mut(|link| {
+            if needs_update(link) {
+                update(link);
+            }
+        });
+
+        Some(data)
+    }
+
+    /// Restore local page titles and icons. Return the number of icons restored.
+    pub fn restore_metadata(&mut self, source: &Self) -> usize {
         let origin = |url: &str| {
             Url::parse(url)
                 .ok()
@@ -185,11 +380,16 @@ impl Bookmarks {
                 .map(|u| u.origin())
         };
 
+        let mut titles = HashMap::new();
         let mut urls = HashMap::new();
         let mut sites = HashMap::new();
         source.visit(|_, items| {
             for item in items {
                 let Item::Link(link) = item else { continue };
+                if !link.page_title.is_empty() {
+                    titles.insert(link.url.as_str(), &link.page_title);
+                }
+
                 let Some(icon) = &link.icon else { continue };
 
                 urls.insert(link.url.as_str(), icon);
@@ -202,23 +402,36 @@ impl Bookmarks {
             }
         });
 
-        self.update_icons(|link| {
-            if link.icon.is_some() {
-                return None;
+        let mut count = 0;
+        self.for_each_link_mut(|link| {
+            if link.page_title.is_empty()
+                && let Some(title) = titles.get(link.url.as_str())
+            {
+                link.page_title.clone_from(title);
             }
 
-            urls.get(link.url.as_str())
+            if link.icon.is_some() {
+                return;
+            }
+
+            if let Some(icon) = urls
+                .get(link.url.as_str())
                 .copied()
                 .or_else(|| *sites.get(&origin(&link.url)?)?)
-                .cloned()
-        })
+            {
+                link.icon = Some(icon.clone());
+                count += 1;
+            }
+        });
+
+        count
     }
 
     pub fn find(&self, url: &str) -> Option<Location> {
         fn search(items: &[Item], parent: &Location, url: &str) -> Option<Location> {
             for (i, item) in items.iter().enumerate() {
                 match item {
-                    Item::Link(link) if link.url == url => return Some(parent.child(i)),
+                    Item::Link(link) if link.matches_url(url) => return Some(parent.child(i)),
                     Item::Folder { children, .. } => {
                         if let Some(found) = search(children, &parent.child(i), url) {
                             return Some(found);
@@ -239,12 +452,24 @@ impl Bookmarks {
     }
 
     pub fn visit<'a>(&'a self, mut visit: impl FnMut(&Location, &'a [Item])) {
+        self.visit_branches(|folder, items| {
+            visit(folder, items);
+
+            true
+        });
+    }
+
+    /// Return false to skip a folder's descendants.
+    pub fn visit_branches<'a>(&'a self, mut visit: impl FnMut(&Location, &'a [Item]) -> bool) {
         fn walk<'a>(
             items: &'a [Item],
             parent: &Location,
-            visit: &mut impl FnMut(&Location, &'a [Item]),
+            visit: &mut impl FnMut(&Location, &'a [Item]) -> bool,
         ) {
-            visit(parent, items);
+            if !visit(parent, items) {
+                return;
+            }
+
             for (i, item) in items.iter().enumerate() {
                 if let Item::Folder { children, .. } = item {
                     walk(children, &parent.child(i), visit);
@@ -256,34 +481,85 @@ impl Bookmarks {
         walk(&self.menu, &Location::MENU, &mut visit);
     }
 
-    pub fn entries_mut(&mut self, folder: &Location) -> &mut Vec<Item> {
+    fn entries_mut(&mut self, folder: &Location) -> &mut Vec<Item> {
         let mut items = if folder.bar {
             &mut self.bar
         } else {
             &mut self.menu
         };
 
-        for &i in &folder.indices {
-            let Item::Folder { children, .. } = &mut items[i] else {
+        for (depth, &i) in folder.indices.iter().enumerate() {
+            let Item::Folder {
+                children, dates, ..
+            } = &mut items[i]
+            else {
                 unreachable!("Location must point to a folder");
             };
+
+            if depth + 1 == folder.depth() {
+                dates.modified = Some(Utc::now().timestamp());
+            }
             items = children;
         }
 
         items
     }
 
-    pub fn remove(&mut self, location: &Location) {
+    pub fn remove(&mut self, location: &Location) -> Item {
         let (parent, index) = location.split();
-        self.entries_mut(&parent).remove(index);
+
+        self.entries_mut(&parent).remove(index)
+    }
+
+    pub fn remove_items(&mut self, sources: &[Location], mut folder: Location) -> Location {
+        for source in sources.iter().rev() {
+            self.remove(source);
+            if source.contains(&folder) {
+                folder = source.split().0;
+            } else {
+                folder.shift_after_removal(source);
+            }
+        }
+
+        folder
+    }
+
+    pub fn insert_items(&mut self, position: &Location, items: Vec<Item>) -> Result<()> {
+        let (parent, index) = position.split();
+        self.entries_mut(&parent).splice(index..index, items);
+
+        self.check_depth()
+    }
+
+    /// Sources are in tree order, excluding children of selected folders.
+    pub fn move_items(&mut self, sources: &[Location], mut position: Location) -> Result<Location> {
+        let (folder, _) = position.split();
+        ensure!(
+            !sources.iter().any(|source| source.contains(&folder)),
+            "Can't move a folder inside itself"
+        );
+
+        // Remove later siblings and nested items before their indices can shift.
+        let mut items = Vec::with_capacity(sources.len());
+        for source in sources.iter().rev() {
+            let mut item = self.remove(source);
+            item.stamp(false);
+            items.push(item);
+            position.shift_after_removal(source);
+        }
+        items.reverse();
+        self.insert_items(&position, items)?;
+
+        Ok(position)
     }
 
     pub fn put(
         &mut self,
         original: Option<&Location>,
         mut folder: Location,
-        item: Item,
+        mut item: Item,
     ) -> Result<Location> {
+        item.stamp(original.is_none());
         if let Some(source) = original {
             ensure!(
                 !source.contains(&folder),
@@ -292,16 +568,18 @@ impl Bookmarks {
             let (parent, index) = source.split();
 
             if parent == folder {
+                let old = &self.entries(&parent)[index];
+                if old.name() == item.name() && old.url() == item.url() {
+                    return Ok(folder);
+                }
+
                 self.entries_mut(&folder)[index] = item;
+
                 return Ok(folder);
             }
 
             self.remove(source);
-
-            // Removing a sibling before the destination shifts its index.
-            if parent.contains(&folder) && folder.indices[parent.indices.len()] > index {
-                folder.indices[parent.indices.len()] -= 1;
-            }
+            folder.shift_after_removal(source);
         }
 
         self.entries_mut(&folder).push(item);
