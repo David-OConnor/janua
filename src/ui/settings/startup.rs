@@ -10,6 +10,8 @@ const RESTORE: &str = "Restore previous tabs";
 const NEW_TAB: &str = "New tab page URL";
 const LANGUAGES: &str = "Website languages";
 const AUTOSCROLL: &str = "Use autoscrolling";
+const BOOKMARK_TABS: &str = "Switch to new tabs opened from bookmarks";
+const LINK_TABS: &str = "Switch to new tabs opened from links";
 
 impl Browser {
     pub(super) fn startup_page(&mut self, ui: &mut Ui, query: &str) -> bool {
@@ -18,7 +20,13 @@ impl Browser {
         let languages = LANGUAGES.to_lowercase().contains(query);
         let scroll =
             AUTOSCROLL.to_lowercase().contains(query) || "middle mouse button".contains(query);
-        if !restore && !url && !languages && !scroll {
+        let focus =
+            "focus foreground background middle click middle-click ctrl-click".contains(query);
+        let bookmarks = focus || BOOKMARK_TABS.to_lowercase().contains(query);
+        let links = focus || LINK_TABS.to_lowercase().contains(query);
+        let show_browsing = languages || scroll || bookmarks || links;
+
+        if !restore && !url && !show_browsing {
             return false;
         }
 
@@ -46,7 +54,7 @@ impl Browser {
             });
         }
 
-        if languages || scroll {
+        if show_browsing {
             let mut browsing = self.preferences.data.browsing.clone();
             section(ui, "Browsing", |ui| {
                 if languages {
@@ -67,16 +75,32 @@ impl Browser {
                         language_list(ui, &mut browsing.languages);
                     }
                 }
-                if languages && scroll {
-                    ui.separator();
-                }
-                if scroll {
-                    switch(
-                        ui,
+
+                let mut separate = languages;
+                for (visible, title, description, value) in [
+                    (
+                        scroll,
                         AUTOSCROLL,
                         "Scroll by pressing the middle mouse button and moving the mouse.",
                         &mut browsing.autoscroll,
-                    );
+                    ),
+                    (
+                        bookmarks,
+                        BOOKMARK_TABS,
+                        "",
+                        &mut browsing.focus_bookmark_tabs,
+                    ),
+                    (links, LINK_TABS, "", &mut browsing.focus_link_tabs),
+                ] {
+                    if !visible {
+                        continue;
+                    }
+
+                    if separate {
+                        ui.separator();
+                    }
+                    switch(ui, title, description, value);
+                    separate = true;
                 }
             });
 

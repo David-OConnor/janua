@@ -2,15 +2,15 @@ use std::{fs, path::Path};
 
 use anyhow::Result;
 use eframe::egui::{
-    self, Align2, Button, Color32, ComboBox, Context, CursorIcon, FontId, Id, Key, LayerId, Modal,
-    Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, ScrollArea, Sense, TextEdit,
-    Ui, vec2,
+    self, Align, Align2, Button, Color32, ComboBox, Context, CursorIcon, FontId, Id, Key, LayerId,
+    Layout, Modal, Order, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response,
+    ScrollArea, Sense, TextEdit, Ui, vec2,
 };
 use rfd::FileDialog;
 use url::Url;
 
 use super::{
-    Browser,
+    Browser, TabTarget,
     chrome::{INK, LINE, MUTED, caption, caption_at_size},
     icons::{self, Icon},
     menu::{folder_menu, menu_style},
@@ -18,7 +18,7 @@ use super::{
 use crate::{
     bookmarks::{Bookmark, Bookmarks, Item, Location, html},
     navigation::{SearchSettings, destination, same_site, saved_url},
-    profile::write_atomic,
+    profile::{BookmarksBar, write_atomic},
 };
 
 struct Editor {
@@ -33,11 +33,20 @@ enum Transfer {
     Export,
 }
 
+pub(super) fn bookmark_click(hit: &Response) -> Option<TabTarget> {
+    if hit.middle_clicked() || (hit.clicked() && hit.ctx.input(|i| i.modifiers.command)) {
+        return Some(TabTarget::NewFromBookmark);
+    }
+
+    hit.clicked().then_some(TabTarget::Current)
+}
+
 #[derive(Default)]
 pub(super) struct BookmarkUi {
     pub manage: bool,
     folder: Location,
     search: String,
+    context: Option<(Location, Pos2)>,
     editor: Option<Editor>,
     remove: Option<(Location, String, &'static str)>,
     transfer: Option<Transfer>,
@@ -46,7 +55,23 @@ pub(super) struct BookmarkUi {
 
 impl BookmarkUi {
     pub fn is_open(&self) -> bool {
-        self.manage || self.editor.is_some() || self.remove.is_some()
+        self.manage || self.context.is_some() || self.editor.is_some() || self.remove.is_some()
+    }
+
+    pub(super) fn context_click(&mut self, hit: &Response, parent: &Location, index: usize) {
+        if hit.secondary_clicked() {
+            Popup::close_all(&hit.ctx);
+            let pos = hit.interact_pointer_pos().unwrap_or(hit.rect.center());
+            self.context = Some((parent.child(index), pos));
+        }
+    }
+
+    fn new_folder(&mut self, parent: Location) {
+        let folder = Item::Folder {
+            title: String::new(),
+            children: Vec::new(),
+        };
+        self.edit(None, parent, folder);
     }
 
     fn edit(&mut self, original: Option<Location>, folder: Location, item: Item) {
@@ -84,11 +109,7 @@ impl BookmarkUi {
                 self.edit(None, self.folder.clone(), item);
             }
             if ui.button("New folder").clicked() {
-                let item = Item::Folder {
-                    title: String::new(),
-                    children: Vec::new(),
-                };
-                self.edit(None, self.folder.clone(), item);
+                self.new_folder(self.folder.clone());
             }
         });
     }
@@ -149,12 +170,24 @@ impl Browser {
         }
     }
 
-    pub(super) fn open_bookmark(&mut self, ctx: &Context, url: &str, new_tab: bool) {
-        if let Some(index) = self.navigate_url(ctx, url, new_tab)
+    pub(super) fn open_bookmark(&mut self, ctx: &Context, url: &str, target: TabTarget) {
+        if let Some(index) = self.navigate_url(ctx, url, target)
             && self.tabs[index].url == url
         {
             self.tabs[index].pending_bookmark = Some(url.to_owned());
         }
+    }
+
+    fn open_bookmark_window(&mut self, ctx: &Context, url: &str, private: bool) -> Result<()> {
+        if private {
+            return super::window::open_private(url);
+        }
+
+        let url = Url::parse(&saved_url(url)?)?;
+        self.engine(ctx)
+            .open_window(url, None, ctx.pixels_per_point());
+
+        Ok(())
     }
 
     pub(super) fn bookmark_strip(&mut self, ui: &mut Ui, rect: Rect) {
@@ -201,11 +234,10 @@ impl Browser {
             );
 
             match item {
-                Item::Link(link) if response.clicked() || response.middle_clicked() => {
-                    open = Some((
-                        link.url.clone(),
-                        response.middle_clicked() || ui.input(|s| s.modifiers.command),
-                    ));
+                Item::Link(link) => {
+                    if let Some(target) = bookmark_click(&response) {
+                        open = Some((link.url.clone(), target));
+                    }
                 }
                 Item::Folder { children, .. } => {
                     Popup::menu(&response)
@@ -213,41 +245,22 @@ impl Browser {
                         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                         .style(menu_style)
                         .show(|ui| {
-                            folder_menu(ui, children, menu_top, &mut open);
+                            folder_menu(
+                                ui,
+                                children,
+                                &Location::BAR.child(i),
+                                0,
+                                menu_top,
+                                &mut self.bookmark_ui,
+                                &mut open,
+                            );
                         });
                 }
                 _ => {}
             }
 
-            response.context_menu(|ui| {
-                if let Item::Link(link) = item
-                    && ui.button("Open in new tab").clicked()
-                {
-                    open = Some((link.url.clone(), true));
-                    ui.close();
-                }
-                let label = if matches!(item, Item::Link(_)) {
-                    "Edit bookmark"
-                } else {
-                    "Edit folder"
-                };
-                if ui.button(label).clicked() {
-                    self.bookmark_ui.edit(
-                        Some(Location::BAR.child(i)),
-                        Location::BAR,
-                        item.clone(),
-                    );
-                    ui.close();
-                }
-                if ui.button("Remove").clicked() {
-                    self.bookmark_ui
-                        .confirm_removal(Location::BAR.child(i), item);
-                    ui.close();
-                }
-            });
-            response
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(tooltip);
+            self.bookmark_ui.context_click(&response, &Location::BAR, i);
+            response.on_hover_text(tooltip);
         }
 
         if let Some(rect) = overflow {
@@ -259,17 +272,124 @@ impl Browser {
                 .style(menu_style)
                 .show(|ui| {
                     let hidden = skip_separators(&items[visible.len()..]);
-                    folder_menu(ui, hidden, menu_top, &mut open);
+                    folder_menu(
+                        ui,
+                        hidden,
+                        &Location::BAR,
+                        items.len() - hidden.len(),
+                        menu_top,
+                        &mut self.bookmark_ui,
+                        &mut open,
+                    );
                 });
         }
 
-        if let Some((url, new_tab)) = open {
-            self.open_bookmark(ui.ctx(), &url, new_tab);
+        if let Some((url, target)) = open {
+            self.open_bookmark(ui.ctx(), &url, target);
+        }
+    }
+
+    fn bookmark_context_menu(&mut self, ui: &Ui, location: Location, pos: Pos2) {
+        let Some(item) = self.bookmarks.data.item(&location) else {
+            return;
+        };
+
+        let ctx = ui.ctx();
+        let mut open = true;
+        let mut tab = None;
+        let mut window = None;
+        let mut visibility = None;
+        let prefs = &self.preferences.data;
+        let state = &mut self.bookmark_ui;
+        Popup::new(
+            Id::unique("bookmark_context"),
+            ctx.clone(),
+            pos,
+            ui.layer_id(),
+        )
+        .kind(PopupKind::Menu)
+        .layout(Layout::top_down_justified(Align::Min))
+        .style(menu_style)
+        .open_bool(&mut open)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(190.);
+            if let Item::Link(link) = item {
+                if ui.button("Open in New Tab").clicked() {
+                    tab = Some(link.url.clone());
+                    ui.close();
+                }
+                if ui.button("Open in New Window").clicked() {
+                    window = Some((link.url.clone(), false));
+                    ui.close();
+                }
+                if ui.button("Open in Private Window").clicked() {
+                    window = Some((link.url.clone(), true));
+                    ui.close();
+                }
+                ui.separator();
+            }
+
+            if ui.button("Edit…").clicked() {
+                state.edit(Some(location.clone()), location.split().0, item.clone());
+                ui.close();
+            }
+            if let Item::Link(link) = item
+                && ui.button("Copy Link").clicked()
+            {
+                ctx.copy_text(link.url.clone());
+                ui.close();
+            }
+            if ui.button("Delete").clicked() {
+                state.confirm_removal(location.clone(), item);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("New Folder…").clicked() {
+                let folder = match item {
+                    Item::Folder { .. } => location.clone(),
+                    _ => location.split().0,
+                };
+                state.new_folder(folder);
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Show Bookmarks Bar", |ui| {
+                for (label, mode) in [
+                    ("Always", BookmarksBar::Always),
+                    ("Only on New Tab", BookmarksBar::NewTab),
+                    ("Never", BookmarksBar::Never),
+                ] {
+                    if ui.radio(prefs.bookmarks_bar == mode, label).clicked() {
+                        visibility = Some(mode);
+                        ui.close();
+                    }
+                }
+            });
+        });
+
+        if let Some(mode) = visibility {
+            let mut prefs = prefs.clone();
+            prefs.bookmarks_bar = mode;
+            self.save_preferences(prefs);
+        } else if let Some(url) = tab {
+            self.open_bookmark(ctx, &url, TabTarget::NewFromBookmark);
+        } else if let Some((url, private)) = window {
+            if let Err(err) = self.open_bookmark_window(ctx, &url, private) {
+                self.error = Some(format!("Could not open window. {err:#}"));
+            }
+        } else if open {
+            state.context = Some((location, pos));
         }
     }
 
     pub(super) fn bookmark_dialogs(&mut self, ui: &Ui) {
         let ctx = ui.ctx();
+        if let Some((location, pos)) = self.bookmark_ui.context.take() {
+            self.bookmark_context_menu(ui, location, pos);
+            return;
+        }
+
         if let Some(mut editor) = self.bookmark_ui.editor.take() {
             let modal = Modal::new(Id::unique("edit_bookmark")).show(ctx, |ui| {
                 editor.show(
@@ -447,13 +567,10 @@ impl Browser {
                     let (parent, index) = loc.split();
                     ui.horizontal(|ui| {
                         let hit = item_button(ui, item, row);
-                        if hit.clicked() || hit.middle_clicked() {
+                        if let Some(target) = bookmark_click(&hit) {
                             match item {
                                 Item::Link(link) => {
-                                    open = Some((
-                                        link.url.clone(),
-                                        hit.middle_clicked() || ui.input(|i| i.modifiers.command),
-                                    ));
+                                    open = Some((link.url.clone(), target));
                                 }
                                 Item::Folder { .. } => {
                                     state.folder = loc.clone();
@@ -495,9 +612,9 @@ impl Browser {
                 state.folder = parent;
             }
         }
-        if let Some((url, new_tab)) = open {
+        if let Some((url, target)) = open {
             ui.close();
-            self.open_bookmark(ui.ctx(), &url, new_tab);
+            self.open_bookmark(ui.ctx(), &url, target);
         }
     }
 

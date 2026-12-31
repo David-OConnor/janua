@@ -10,15 +10,16 @@ use crate::{
     engine::{Engine, Input},
     ui::{
         Browser,
-        chrome::{BAR, INK, LINE, caption},
+        chrome::{BAR, INK, LINE, caption, page_tooltip},
         icons::{self, Icon},
     },
 };
 
-pub(super) struct Panel {
+pub(in crate::ui) struct Panel {
     pub view: u64,
     pub id: String,
     pub cursor: CursorIcon,
+    pub tooltip: String,
     input: Input,
     viewport: ([u32; 2], f32),
     focused: bool,
@@ -30,6 +31,7 @@ impl Panel {
             view,
             id,
             cursor: CursorIcon::Default,
+            tooltip: String::new(),
             input: Input::default(),
             viewport: ([0; 2], 0.),
             focused: false,
@@ -70,14 +72,16 @@ impl Panel {
             );
         }
 
-        if forward && ctx.current_pass_index() == 0 {
+        if ctx.current_pass_index() == 0 {
             ctx.input(|i| {
                 self.input
-                    .forward(engine, self.view, rect, scale, i, keyboard)
+                    .forward(engine, self.view, rect, i, forward, keyboard)
             });
         }
-        if forward && ctx.pointer_hover_pos().is_some_and(|p| rect.contains(p)) {
+
+        if forward && ui.rect_contains_pointer(rect) {
             ctx.set_cursor_icon(self.cursor);
+            page_tooltip(ui, &self.tooltip);
         }
     }
 }

@@ -30,9 +30,9 @@ impl Favicon {
     }
 
     pub fn from_tab(image: ColorImage) -> Option<Self> {
-        let [w, h] = image.size;
+        let [w, h] = image.resolution();
         let pixels = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|c| c.to_srgba_unmultiplied())
             .collect();
@@ -92,14 +92,13 @@ fn svg(bytes: &[u8]) -> Option<DynamicImage> {
     let source = std::str::from_utf8(bytes).ok()?.replace(":root", "svg");
 
     // Imported SVGs must not resolve files or nested images.
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..Default::default()
     };
-    let tree = usvg::Tree::from_str(&source, &options).ok()?;
+    let tree = usvg::Tree::from_str(&source, &usvg::Options::default(), &resolvers).ok()?;
     let size = tree.size();
     let scale = SIDE as f32 / size.width().max(size.height());
     let offset = |v| (SIDE as f32 - v * scale) / 2.;

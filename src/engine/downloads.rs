@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
 use super::{
     Engine, Event,
     messages::{client, server},
-    wire::{Reader, SERVER, Wire, header},
+    wire::{CLIENT, Reader, SERVER, Wire, header},
 };
 
 pub enum DownloadStatus {
@@ -60,13 +60,23 @@ impl Download {
 }
 
 impl Engine {
+    pub fn answer_download_path(&self, request: u64, path: Option<&Path>) {
+        let mut reply = header(CLIENT, client::APP_ASK_USER_FOR_DOWNLOAD_PATH + 1, request);
+        reply.put(path.is_some());
+        if let Some(path) = path {
+            reply.put(path.to_string_lossy().as_ref());
+        }
+
+        self.send(reply);
+    }
+
     pub fn downloads(&self) -> &[Download] {
         &self.downloads
     }
 
     pub fn clear_finished_downloads(&self) {
         let mut data = header(SERVER, server::PRUNE_INACTIVE_DOWNLOADS, 0);
-        data.put(false); // Normal browsing
+        data.put(self.private);
         self.send(data);
     }
 

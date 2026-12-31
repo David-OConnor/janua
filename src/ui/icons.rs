@@ -15,6 +15,8 @@ pub(super) enum Icon {
     Maximize,
     Restore,
     Plus,
+    Left,
+    Right,
     Up,
     Down,
     Overflow,
@@ -49,6 +51,13 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
         Icon::Plus => {
             line([at(-6., 0.), at(6., 0.)]);
             line([at(0., -6.), at(0., 6.)]);
+        }
+        Icon::Left | Icon::Right => {
+            let d = if matches!(icon, Icon::Left) { 1. } else { -1. };
+            p.add(Shape::line(
+                vec![at(2.5 * d, -5.), at(-2.5 * d, 0.), at(2.5 * d, 5.)],
+                stroke,
+            ));
         }
         Icon::Up | Icon::Down => {
             let d = if matches!(icon, Icon::Up) { 1. } else { -1. };

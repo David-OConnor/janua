@@ -1,9 +1,14 @@
-use std::{path::Path, process::Command, thread};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+};
 
 use eframe::egui::{
     Align, Align2, Button, Color32, FontId, Frame, Id, Layout, Popup, PopupCloseBehavior, Rect,
     RectAlign, RichText, ScrollArea, Sense, Spinner, StrokeKind, Ui, vec2,
 };
+use rfd::FileDialog;
 
 use super::{
     Browser,
@@ -14,8 +19,27 @@ use crate::engine::{Download, DownloadStatus, Engine};
 
 const ROW_HEIGHT: f32 = 64.;
 
+enum DownloadAction<'a> {
+    ShowInFolder(&'a Path),
+    InstallExtension(&'a str),
+}
+
 pub(super) fn popup_id() -> Id {
     Id::unique("downloads")
+}
+
+pub(super) fn choose_path(frame: &eframe::Frame, file: &Path) -> Option<PathBuf> {
+    let mut dialog = FileDialog::new().set_parent(frame).set_title("Save As");
+    if let Some(name) = file.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+
+    let directory = file.parent().filter(|p| p.is_absolute() && p.is_dir());
+    if let Some(dir) = directory.map(Path::to_owned).or_else(dirs::download_dir) {
+        dialog = dialog.set_directory(dir);
+    }
+
+    dialog.save_file()
 }
 
 fn size(bytes: u64) -> String {
@@ -97,17 +121,25 @@ impl Browser {
                 });
                 ui.add_space(8.);
 
-                if let Some(path) = download_list(ui, items) {
-                    if let Err(err) = show_in_folder(path) {
-                        self.error = Some(format!("Could not open folder. {err}"));
+                if let Some(action) = download_list(ui, items)
+                    && let Some(engine) = &self.engine
+                {
+                    match action {
+                        DownloadAction::ShowInFolder(path) => {
+                            if let Err(err) = show_in_folder(path) {
+                                self.error = Some(format!("Could not open folder. {err}"));
+                            }
+                        }
+                        DownloadAction::InstallExtension(path) => engine.install_extension(path),
                     }
+
                     ui.close();
                 }
             });
     }
 }
 
-fn download_list<'a>(ui: &mut Ui, items: &'a [Download]) -> Option<&'a Path> {
+fn download_list<'a>(ui: &mut Ui, items: &'a [Download]) -> Option<DownloadAction<'a>> {
     let Some(newest) = items.last() else {
         ui.colored_label(MUTED, "No downloads to show.");
         return None;
@@ -115,7 +147,7 @@ fn download_list<'a>(ui: &mut Ui, items: &'a [Download]) -> Option<&'a Path> {
 
     let available = ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 24.;
     let height = (available / ROW_HEIGHT).floor().clamp(1., 6.) * ROW_HEIGHT;
-    let mut reveal = None;
+    let mut action = None;
     ScrollArea::vertical()
         .id_salt(newest.id)
         .min_scrolled_height(height)
@@ -123,20 +155,48 @@ fn download_list<'a>(ui: &mut Ui, items: &'a [Download]) -> Option<&'a Path> {
         .show_rows(ui, ROW_HEIGHT, items.len(), |ui, rows| {
             for index in rows {
                 let item = &items[items.len() - 1 - index];
-                if ui.push_id(item.id, |ui| download_row(ui, item)).inner {
-                    reveal = Some(item.path.as_path());
+                if let Some(clicked) = ui.push_id(item.id, |ui| download_row(ui, item)).inner {
+                    action = Some(clicked);
                 }
             }
         });
 
-    reveal
+    action
 }
 
-fn download_row(ui: &mut Ui, item: &Download) -> bool {
+fn download_row<'a>(ui: &mut Ui, item: &'a Download) -> Option<DownloadAction<'a>> {
     let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let badge = Rect::from_center_size(row.left_center() + vec2(18., 0.), vec2(32., 38.));
+    let folder = Rect::from_center_size(row.right_center() - vec2(16., 0.), vec2(30., 30.));
+    let mut text = row
+        .with_min_x(badge.right() + 12.)
+        .with_max_x(folder.left() - 7.);
+
+    let extension = item.path.extension().and_then(|s| s.to_str());
+    let mut action = None;
+    if matches!(item.status, DownloadStatus::Completed) {
+        if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xpi"))
+            && let Some(path) = item.path.to_str()
+        {
+            let rect = Align2::RIGHT_CENTER.align_size_within_rect(vec2(114., 28.), text);
+            text.max.x = rect.left() - 8.;
+
+            let label = RichText::new("Install extension").color(Color32::WHITE);
+            let button = Button::new(label)
+                .fill(Color32::from_rgb(28, 126, 70))
+                .corner_radius(6.);
+            if ui.place(rect, button).clicked() {
+                action = Some(DownloadAction::InstallExtension(path));
+            }
+        }
+
+        if icons::button(ui, folder, Icon::Folder, "Show in folder", true).clicked() {
+            action = Some(DownloadAction::ShowInFolder(&item.path));
+        }
+    }
+
     let p = ui.painter();
     p.hline(row.x_range(), row.top(), (1., LINE));
-    let badge = Rect::from_center_size(row.left_center() + vec2(18., 0.), vec2(32., 38.));
     p.rect_filled(badge, 5., BAR);
     p.rect_stroke(badge, 5., (1., LINE), StrokeKind::Inside);
 
@@ -145,7 +205,7 @@ fn download_row(ui: &mut Ui, item: &Download) -> bool {
         Spinner::new()
             .color(BLUE)
             .paint_at(ui, Rect::from_center_size(badge.center(), vec2(20., 20.)));
-    } else if let Some(ext) = item.path.extension().and_then(|s| s.to_str())
+    } else if let Some(ext) = extension
         && !ext.is_empty()
         && ext.len() <= 4
     {
@@ -166,9 +226,6 @@ fn download_row(ui: &mut Ui, item: &Download) -> bool {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("Download");
-    let text = row
-        .with_min_x(badge.right() + 12.)
-        .with_max_x(row.right() - 38.);
     caption_at_size(ui, text.translate(vec2(0., -10.)), name, INK, 14.);
     hit.on_hover_ui(|ui| {
         ui.label(item.path.display().to_string());
@@ -207,8 +264,5 @@ fn download_row(ui: &mut Ui, item: &Download) -> bool {
     };
     caption_at_size(ui, text.translate(vec2(0., 9.)), &status, color, 13.);
 
-    let folder = Rect::from_center_size(row.right_center() - vec2(16., 0.), vec2(30., 30.));
-
-    matches!(item.status, DownloadStatus::Completed)
-        && icons::button(ui, folder, Icon::Folder, "Show in folder", true).clicked()
+    action
 }

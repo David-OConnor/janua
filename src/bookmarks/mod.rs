@@ -10,6 +10,7 @@ use crate::favicon::Favicon;
 
 const MAX_DEPTH: usize = 32;
 
+/// A bookmarked website.
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Bookmark {
     pub title: String,
@@ -18,10 +19,12 @@ pub struct Bookmark {
     pub icon: Option<Favicon>,
 }
 
+/// An item to be displayed with bookmarks.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Item {
     Link(Bookmark),
+    /// A folder which holds sub-items (Bookmarks, folder etc).
     Folder { title: String, children: Vec<Item> },
     Separator,
 }
@@ -128,7 +131,7 @@ impl Location {
 }
 
 impl Bookmarks {
-    pub fn link(&self, location: &Location) -> Option<&Bookmark> {
+    pub fn item(&self, location: &Location) -> Option<&Item> {
         let (last, path) = location.indices.split_last()?;
         let mut items = if location.bar { &self.bar } else { &self.menu };
         for &i in path {
@@ -139,7 +142,11 @@ impl Bookmarks {
             items = children;
         }
 
-        match items.get(*last)? {
+        items.get(*last)
+    }
+
+    pub fn link(&self, location: &Location) -> Option<&Bookmark> {
+        match self.item(location)? {
             Item::Link(link) => Some(link),
             _ => None,
         }

@@ -6,7 +6,9 @@ mod windows;
 
 use std::collections::VecDeque;
 
-use eframe::egui::{Context, CursorIcon, Key, Modifiers};
+use eframe::egui::{Context, Key, Modifiers};
+use panels::{Panel, Popover};
+use windows::PopupWindow;
 
 use super::{Browser, EXTENSIONS};
 use crate::{
@@ -16,8 +18,6 @@ use crate::{
     },
     profile::DeveloperExtension,
 };
-use panels::{Panel, Popover};
-use windows::PopupWindow;
 
 #[derive(Default)]
 pub(super) struct Extensions {
@@ -60,16 +60,12 @@ impl Extensions {
         self.sidebar_keyboard = false;
     }
 
-    pub(super) fn cursor(&mut self, view: u64, cursor: CursorIcon) {
-        if let Some(panel) = self
-            .sidebars
+    pub(super) fn panel_mut(&mut self, view: u64) -> Option<&mut Panel> {
+        self.sidebars
             .iter_mut()
             .chain(self.popup.iter_mut().map(|p| &mut p.panel))
             .chain(self.windows.iter_mut().map(|w| &mut w.panel))
             .find(|p| p.view == view)
-        {
-            panel.cursor = cursor;
-        }
     }
 
     pub(super) fn shortcut(&self, ctx: &Context, engine: &Engine, view: u64) {

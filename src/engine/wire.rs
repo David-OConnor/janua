@@ -91,6 +91,19 @@ impl<'a> Reader<'a> {
     }
 
     pub fn skip_url(&mut self) -> Result<()> {
+        self.skip_text()?;
+
+        self.skip_blob_entry()
+    }
+
+    pub fn url(&mut self) -> Result<String> {
+        let url = self.text()?;
+        self.skip_blob_entry()?;
+
+        Ok(url)
+    }
+
+    fn skip_blob_entry(&mut self) -> Result<()> {
         fn skip_host(r: &mut Reader) -> Result<()> {
             match r.u8()? {
                 0 => {
@@ -103,7 +116,6 @@ impl<'a> Reader<'a> {
             Ok(())
         }
 
-        self.skip_text()?;
         if self.u8()? == 0 {
             return Ok(());
         }
@@ -195,9 +207,9 @@ pub fn theme() -> Vec<u8> {
     bytes
 }
 
-pub fn create(request: u64, scale: f64, theme_len: usize) -> Vec<u8> {
+pub fn create(request: u64, scale: f64, theme_len: usize, private: bool) -> Vec<u8> {
     let mut data = header(SERVER, server::CREATE_VIEW, request);
-    data.put(false); // Normal browsing session
+    data.put(private);
     data.put(scale);
     data.put(60.0);
     data.extend([0, 0, 1]); // No display or HDR override, theme attached

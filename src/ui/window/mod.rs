@@ -1,6 +1,9 @@
 #[cfg(windows)]
 mod windows;
 
+use std::{env, process::Command};
+
+use anyhow::Result;
 use eframe::egui::{
     Color32, CursorIcon, PointerButton, Rect, ResizeDirection, Sense, Ui, ViewportCommand, vec2,
 };
@@ -9,6 +12,7 @@ use super::{
     icons::{self, Icon},
     menu,
 };
+use crate::navigation::saved_url;
 
 const BUTTON_WIDTH: f32 = 42.;
 pub(super) const HEIGHT: f32 = 38.;
@@ -16,6 +20,21 @@ pub(super) const TAB_GAP: std::ops::Range<f32> = menu::MENU_RIGHT..menu::MENU_RI
 
 // Keep a drag target even when the tabs overflow.
 pub(super) const RESERVED_WIDTH: f32 = 3. * BUTTON_WIDTH + 34.;
+
+pub(super) fn open_private(url: &str) -> Result<()> {
+    let url = saved_url(url)?;
+    let mut cmd = Command::new(env::current_exe()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.arg("--private").arg(url).spawn()?;
+    std::thread::spawn(move || child.wait());
+
+    Ok(())
+}
 
 pub(super) fn title_bar(ui: &Ui, _frame: &eframe::Frame, area: Rect) -> bool {
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));

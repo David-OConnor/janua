@@ -17,7 +17,9 @@ use arboard::SetExtWindows;
 use eframe::egui::{
     self, Button, Color32, Context, Frame, Key, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
+use manager::{Manager, Panel};
 use rfd::FileDialog;
+pub(super) use site::LoginForm;
 use zeroize::Zeroizing;
 
 use super::{
@@ -25,8 +27,6 @@ use super::{
     icons::{self, Icon},
 };
 use crate::passwords::{Vault, check_new_key, primary_password_hint};
-use manager::{Manager, Panel};
-pub(super) use site::LoginForm;
 
 const BLUE: Color32 = Color32::from_rgb(36, 93, 177);
 const CLEAR_AFTER: Duration = Duration::from_secs(30);

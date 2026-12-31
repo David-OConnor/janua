@@ -25,18 +25,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+pub use downloads::{Download, DownloadStatus};
 use eframe::egui::{self, CursorIcon};
 use extensions::menus::{ContextMenu, Menu};
+pub use input::Input;
+pub use memory::Discarded;
 use messages::{client, server};
+pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
 use surface::Surface;
 use wire::{CLIENT, Packet, Reader, SERVER, Wire, header};
 
 use crate::profile::DeveloperExtension;
-
-pub use downloads::{Download, DownloadStatus};
-pub use input::Input;
-pub use memory::Discarded;
-pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
 
 const VERSION: &str = "2026.53.0";
 const MAIN_WINDOW: u64 = 1;
@@ -48,10 +47,13 @@ pub enum Event {
     },
     Open {
         url: String,
-        activate: bool,
         navigation: Option<String>,
     },
-    Adopt(u64),
+    OpenPrivateWindow(String),
+    Adopt {
+        view: u64,
+        opener: Option<u64>,
+    },
     Activate(u64),
     Close(u64),
     Discard(u64, u64),
@@ -65,8 +67,10 @@ pub enum Event {
     History(u64, bool, bool),
     HistoryCleared(i64),
     DownloadStarted,
+    DownloadPath(u64, PathBuf),
     TimeRange(TimeRangeMenu),
     Hover(u64, String),
+    Tooltip(u64, String),
     Favicon(u64, Option<egui::ColorImage>),
     Cursor(u64, CursorIcon),
     Crash(u64, bool),
@@ -95,6 +99,20 @@ pub enum Action {
 fn executable() -> PathBuf {
     if let Some(path) = env::var_os("JANUA_HUB") {
         return path.into();
+    }
+
+    #[cfg(windows)]
+    let bundled = "ladybird/bin/ladybird-hub.exe";
+    #[cfg(target_os = "linux")]
+    let bundled = "ladybird/libexec/ladybird-hub";
+
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let path = dir.join(bundled);
+        if path.is_file() {
+            return path;
+        }
     }
 
     #[cfg(windows)]
@@ -130,6 +148,8 @@ struct Outgoing {
 }
 
 pub struct Engine {
+    private: bool,
+    connection: thread::JoinHandle<()>,
     tx: Sender<Outgoing>,
     rx: Receiver<Result<Packet>>,
     forms: Receiver<Event>,
@@ -146,7 +166,7 @@ pub struct Engine {
 }
 
 fn connect(
-    profile: &Path,
+    profile: Option<&Path>,
     developer_extensions: &[DeveloperExtension],
     commands: Receiver<Outgoing>,
     deliver: impl Fn(Result<Packet>) -> bool,
@@ -164,28 +184,44 @@ fn connect(
 
     let version = check.arg("--version").output().with_context(|| {
         format!(
-            "Can't start {}. Install Ladybird {VERSION} or set JANUA_HUB.",
+            "Can't start {}. Extract the full Janua release or set JANUA_HUB to Ladybird {VERSION}.",
             path.display()
         )
     })?;
+    ensure!(
+        version.status.success(),
+        "Can't start {} ({}). {}",
+        path.display(),
+        version.status,
+        String::from_utf8_lossy(&version.stderr).trim()
+    );
+
     let reported = String::from_utf8_lossy(&version.stdout);
     ensure!(
-        version.status.success() && reported.split_whitespace().last() == Some(VERSION),
+        reported.split_whitespace().last() == Some(VERSION),
         "Janua requires Ladybird {VERSION}. Found {}. Set JANUA_HUB to a matching Hub.",
         reported.trim()
     );
 
     let mut cmd = Command::new(path);
     cmd.arg(format!("--ui-pid={}", std::process::id()))
-        .arg(format!("--ui-info={}", wire::ui_info()))
-        .arg("--profile-path")
-        .arg(profile);
+        .arg(format!("--ui-info={}", wire::ui_info()));
 
-    if logins::start(&mut cmd, profile, forms.clone(), fills, ctx.clone()).is_err() {
-        let _ = forms.send(Event::Notice(
-            "Could not start website password integration.".into(),
-        ));
-        ctx.request_repaint();
+    let temporary;
+    if let Some(profile) = profile {
+        cmd.arg("--profile-path").arg(profile);
+        if logins::start(&mut cmd, profile, forms.clone(), fills, ctx.clone()).is_err() {
+            let _ = forms.send(Event::Notice(
+                "Could not start website password integration.".into(),
+            ));
+            ctx.request_repaint();
+        }
+    } else {
+        // The Hub's generated profile name can exceed its socket path limit.
+        temporary = tempfile::tempdir()?;
+        cmd.arg("--profile-path")
+            .arg(temporary.path())
+            .arg("--disable-http-disk-cache");
     }
 
     for extension in developer_extensions {
@@ -253,18 +289,23 @@ fn connect(
 }
 
 impl Engine {
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
     pub fn start(
         ctx: egui::Context,
-        profile: PathBuf,
+        profile: Option<PathBuf>,
         developer_extensions: &[DeveloperExtension],
     ) -> Self {
+        let private = profile.is_none();
         let developer_extensions = developer_extensions.to_vec();
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::sync_channel(256);
         let (send_form, forms) = mpsc::sync_channel(16);
         let (fills, receive_fill) = mpsc::sync_channel(4);
 
-        thread::spawn(move || {
+        let connection = thread::spawn(move || {
             let deliver = |event| {
                 let open = events.send(event).is_ok();
                 ctx.request_repaint();
@@ -273,7 +314,7 @@ impl Engine {
             };
 
             if let Err(err) = connect(
-                &profile,
+                profile.as_deref(),
                 &developer_extensions,
                 commands,
                 deliver,
@@ -286,6 +327,8 @@ impl Engine {
         });
 
         Self {
+            private,
+            connection,
             tx,
             rx,
             forms,
@@ -300,6 +343,12 @@ impl Engine {
             extension_closes: HashMap::new(),
             pending_popups: HashMap::new(),
         }
+    }
+
+    pub fn shutdown(self) {
+        drop(self.tx);
+        drop(self.rx);
+        let _ = self.connection.join();
     }
 
     fn send(&self, data: Vec<u8>) {
@@ -323,7 +372,7 @@ impl Engine {
 
     pub fn create(&self, request: u64, scale: f32) {
         let theme = wire::theme();
-        let data = wire::create(request, scale.into(), theme.len());
+        let data = wire::create(request, scale.into(), theme.len(), self.private);
 
         let _ = self.tx.send(Outgoing {
             data,
@@ -381,7 +430,8 @@ impl Engine {
         }
         data.put(true);
         data.put(active as u32);
-        data.extend([0, 0]); // No move, normal browsing
+        data.put(false); // No move
+        data.put(self.private);
         self.send(data);
     }
 
@@ -431,6 +481,12 @@ impl Engine {
             b.put(false); // No blob entry
             b.put(0u8); // Automatic history behavior
         });
+    }
+
+    fn release_navigation(&self, navigation: &str) {
+        let mut data = header(SERVER, server::RELEASE_HELD_NAVIGATION, 0);
+        wire::put_utf16(&mut data, navigation);
+        self.send(data);
     }
 
     pub fn request_selected_text(&mut self, view: u64) -> u64 {
@@ -577,6 +633,10 @@ impl Engine {
             return Ok(Some(Event::Extension(extensions::Event::Prompt(prompt))));
         }
         if request != 0 {
+            if id == client::APP_ASK_USER_FOR_DOWNLOAD_PATH {
+                return Ok(Some(Event::DownloadPath(request, r.text()?.into())));
+            }
+
             if id == client::REQUEST_SELECT_DROPDOWN
                 && let Some(view) = self.data_dialog
                 && r.u64()? == view
@@ -623,13 +683,9 @@ impl Engine {
             | client::APP_OPEN_URL_IN_NEW_WINDOW
             | client::APP_OPEN_NAVIGATION_IN_NEW_TAB
             | client::APP_OPEN_NAVIGATION_IN_NEW_WINDOW => {
-                let url = r.text()?;
-                let activate = matches!(
-                    id,
-                    client::APP_OPEN_URL_IN_NEW_WINDOW | client::APP_OPEN_NAVIGATION_IN_NEW_WINDOW
-                );
+                let url = r.url()?;
                 let mut navigation = None;
-                if id >= client::APP_OPEN_NAVIGATION_IN_NEW_TAB && r.u8()? == 0 && r.u8()? == 0 {
+                if id >= client::APP_OPEN_NAVIGATION_IN_NEW_TAB && r.u8()? == 0 {
                     r.take(1)?; // History handling
                     if r.u8()? == 0 {
                         r.take(8)?; // Referrer policy and user involvement
@@ -637,10 +693,38 @@ impl Engine {
                     }
                 }
 
-                return Ok(Some(Event::Open {
-                    url,
-                    activate,
-                    navigation,
+                if navigation.is_none()
+                    && !url.starts_with("http://")
+                    && !url.starts_with("https://")
+                {
+                    return Ok(None);
+                }
+
+                if matches!(
+                    id,
+                    client::APP_OPEN_URL_IN_NEW_TAB | client::APP_OPEN_NAVIGATION_IN_NEW_TAB
+                ) {
+                    return Ok(Some(Event::Open { url, navigation }));
+                }
+
+                // Both window messages end with IsPrivate. Private windows use a separate Hub.
+                let private = r.0.last();
+                if private == Some(&0)
+                    && let Ok(url) = url::Url::parse(&url)
+                {
+                    self.open_window(url, navigation, ctx.pixels_per_point());
+
+                    return Ok(None);
+                }
+
+                if let Some(id) = navigation {
+                    self.release_navigation(&id);
+                }
+
+                return Ok(Some(if private == Some(&1) {
+                    Event::OpenPrivateWindow(url)
+                } else {
+                    Event::Notice("Invalid window request.".into())
                 }));
             }
             client::APP_SET_CLIPBOARD_TEXT => {
@@ -648,17 +732,33 @@ impl Engine {
 
                 return Ok(None);
             }
-            client::APP_INSERT_CLIPBOARD_ITEM
-                if r.u32()? > 0 && r.text()? == "text/plain" && r.u8()? == 0 =>
-            {
-                ctx.copy_text(r.text()?);
+            client::APP_INSERT_CLIPBOARD_ITEM => {
+                // Selections can include HTML before the plain text.
+                for _ in 0..r.u32()? {
+                    let mime = r.text()?;
+                    if r.u8()? != 0 {
+                        break; // Unsupported binary representation
+                    }
+
+                    if mime == "text/plain" {
+                        ctx.copy_text(r.text()?);
+                        break;
+                    }
+
+                    r.skip_text()?;
+                }
 
                 return Ok(None);
             }
             client::APP_DID_CLEAR_HISTORY_SINCE => {
                 return Ok(Some(Event::HistoryCleared(r.u64()? as i64)));
             }
-            client::APP_OPEN_VIEW_IN_NEW_TAB => return Ok(Some(Event::Adopt(r.u64()?))),
+            client::APP_OPEN_VIEW_IN_NEW_TAB => {
+                return Ok(Some(Event::Adopt {
+                    view: r.u64()?,
+                    opener: None,
+                }));
+            }
             client::APP_DISPLAY_ERROR_DIALOG => return Ok(Some(Event::Notice(r.text()?))),
             client::SETTINGS_CHANGED => {
                 self.settings_changed(r)?;
@@ -693,7 +793,10 @@ impl Engine {
 
                 Event::Favicon(view, image)
             }
-            client::OPEN_NEW_VIEW => Event::Adopt(r.u64()?),
+            client::OPEN_NEW_VIEW => Event::Adopt {
+                view: r.u64()?,
+                opener: Some(view),
+            },
             client::INSTALL_BACKING_STORES | client::ADD_BACKING_STORES => {
                 if id == client::INSTALL_BACKING_STORES {
                     r.u64()?; // Page id
@@ -761,6 +864,8 @@ impl Engine {
             client::DISCARD => Event::Discard(view, r.u64()?),
             client::LINK_HOVER => Event::Hover(view, r.text()?),
             client::LINK_UNHOVER => Event::Hover(view, String::new()),
+            client::ENTER_TOOLTIP_AREA => Event::Tooltip(view, r.text()?),
+            client::LEAVE_TOOLTIP_AREA => Event::Tooltip(view, String::new()),
             client::TITLE_CHANGE => Event::Title(view, r.utf16()?),
             client::URL_CHANGE => Event::Url(view, r.text()?),
             client::LOADING_STATE_CHANGE => Event::Loading(view, r.u8()? != 0),

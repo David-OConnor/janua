@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 use url::Url;
 
-use super::{Extensions, Panel};
+use super::{Extensions, Panel, menus::OpenMenu};
 use crate::{
     engine::{Action, Engine},
     ui::{
@@ -57,7 +57,7 @@ impl PopupWindow {
         engine.close(self.panel.view);
     }
 
-    fn show(&mut self, ui: &Ui, engine: &mut Engine) -> bool {
+    fn show(&mut self, ui: &Ui, engine: &mut Engine, menu: Option<&mut OpenMenu>) -> bool {
         if ui.input(|i| i.viewport().close_requested())
             || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W))
         {
@@ -76,22 +76,45 @@ impl PopupWindow {
 
         let bar = rect.with_max_y(rect.top() + 38.);
         ui.painter().rect_filled(bar, 0, BAR);
-        let reload = Rect::from_center_size(bar.left_center() + vec2(20., 0.), vec2(30., 30.));
-        if icons::button(ui, reload, Icon::Reload, "Reload", true).clicked()
-            || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R))
-        {
-            engine.act(view, Action::Reload);
+        let mut button = Rect::from_center_size(bar.left_center() + vec2(20., 0.), vec2(30., 30.));
+        for (icon, label, action, modifiers, key) in [
+            (
+                Icon::Back,
+                "Back",
+                Action::Back,
+                Modifiers::ALT,
+                Key::ArrowLeft,
+            ),
+            (
+                Icon::Forward,
+                "Forward",
+                Action::Forward,
+                Modifiers::ALT,
+                Key::ArrowRight,
+            ),
+            (
+                Icon::Reload,
+                "Reload",
+                Action::Reload,
+                Modifiers::COMMAND,
+                Key::R,
+            ),
+        ] {
+            if icons::button(ui, button, icon, label, true).clicked()
+                || ui.input_mut(|i| i.consume_key(modifiers, key))
+            {
+                engine.act(view, action);
+            }
+            button = button.translate(vec2(33., 0.));
         }
 
-        caption(ui, bar.with_min_x(reload.right() + 8.), &self.origin, INK);
+        caption(ui, bar.with_min_x(button.left() + 5.), &self.origin, INK);
         ui.painter().hline(bar.x_range(), bar.bottom(), (1., LINE));
-        self.panel.page(
-            ui,
-            engine,
-            rect.with_min_y(bar.bottom() + 1.),
-            true,
-            focused,
-        );
+        let page = rect.with_min_y(bar.bottom() + 1.);
+        self.panel.page(ui, engine, page, menu.is_none(), focused);
+        if let Some(menu) = menu {
+            menu.show_page(ui, engine, page);
+        }
 
         true
     }
@@ -148,7 +171,13 @@ impl Browser {
 
         self.extensions.windows.retain_mut(|window| {
             let open = ctx.show_viewport_immediate(window.id(), window.builder.clone(), |ui, _| {
-                window.show(ui, engine)
+                let menu = self
+                    .extensions
+                    .menu
+                    .as_mut()
+                    .filter(|m| m.data.view == window.panel.view);
+
+                window.show(ui, engine, menu)
             });
             if !open {
                 window.close(engine);

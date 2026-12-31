@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::{cell::RefCell, fmt::Write};
 
 use anyhow::{Result, ensure};
 use html5ever::tokenizer::{
@@ -46,13 +46,13 @@ impl Parser {
         let attribute = |key: &str| {
             tag.attrs
                 .iter()
-                .find(|attr| attr.name.local.as_ref() == key)
+                .find(|attr| &*attr.name.local == key)
                 .map(|attr| attr.value.as_ref())
         };
         let root = self.lists.len() == 1;
         let items = self.lists.last_mut().unwrap();
 
-        if tag.name.as_ref() == "h3" {
+        if &*tag.name == "h3" {
             if root
                 && attribute("personal_toolbar_folder")
                     .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
@@ -88,12 +88,8 @@ impl Parser {
 
         self.text.clear();
     }
-}
 
-impl TokenSink for Parser {
-    type Handle = ();
-
-    fn process_token(&mut self, token: Token, _: u64) -> TokenSinkResult<()> {
+    fn process_token(&mut self, token: Token) -> TokenSinkResult<()> {
         if self.too_deep || self.finished {
             return TokenSinkResult::Continue;
         }
@@ -129,14 +125,24 @@ impl TokenSink for Parser {
     }
 }
 
+struct Sink(RefCell<Parser>);
+
+impl TokenSink for Sink {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+        self.0.borrow_mut().process_token(token)
+    }
+}
+
 pub fn import(html: &str, bookmarks: &mut Bookmarks) -> Result<String> {
-    let mut input = BufferQueue::default();
+    let input = BufferQueue::default();
     input.push_back(html.into());
-    let mut tokenizer = Tokenizer::new(Parser::default(), Default::default());
-    let _ = tokenizer.feed(&mut input);
+    let tokenizer = Tokenizer::new(Sink(RefCell::default()), Default::default());
+    let _ = tokenizer.feed(&input);
     tokenizer.end();
 
-    let mut parser = tokenizer.sink;
+    let mut parser = tokenizer.sink.0.into_inner();
     ensure!(!parser.too_deep, "Too many nested folders");
     parser.finish_item();
     while parser.lists.len() > 1 {

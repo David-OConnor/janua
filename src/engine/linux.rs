@@ -79,7 +79,9 @@ impl Channel {
 
         let mut written = 0;
         if let Some(theme) = theme {
-            let mut file = File::from(memfd_create(c"janua-theme", MFdFlags::MFD_CLOEXEC)?);
+            // The Hub seals the buffer against shrinking before reading it.
+            let flags = MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING;
+            let mut file = File::from(memfd_create(c"janua-theme", flags)?);
             file.write_all(theme)?;
             let rights = [file.as_raw_fd()];
             written = sendmsg::<()>(

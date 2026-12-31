@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_sqlcipher as _;
-use rand::{Rng, rngs::OsRng};
+use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 use tempfile::NamedTempFile;
 use url::Url;
@@ -90,10 +90,10 @@ fn origin(input: &str) -> Result<String> {
 pub fn generate() -> Zeroizing<String> {
     const CHARS: &[u8] =
         b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#%+,-.:=?@_";
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let mut password = Zeroizing::new(String::with_capacity(24));
     for _ in 0..24 {
-        password.push(CHARS[rng.gen_range(0..CHARS.len())] as char);
+        password.push(CHARS[rng.random_range(0..CHARS.len())] as char);
     }
 
     password

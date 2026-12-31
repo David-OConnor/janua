@@ -4,10 +4,14 @@ use eframe::egui::{
 };
 
 use super::{
-    Browser,
+    Browser, TabTarget,
+    bookmarks::{BookmarkUi, bookmark_click},
     icons::{self, Icon},
 };
-use crate::{bookmarks::Item, engine::Action};
+use crate::{
+    bookmarks::{Item, Location},
+    engine::Action,
+};
 
 const MENU_CENTER_X: f32 = 23.;
 const MENU_SIZE: egui::Vec2 = vec2(32., 30.);
@@ -25,8 +29,11 @@ pub(super) fn menu_style(style: &mut egui::Style) {
 pub(super) fn folder_menu(
     ui: &mut Ui,
     items: &[Item],
+    parent: &Location,
+    offset: usize,
     menu_top: f32,
-    open: &mut Option<(String, bool)>,
+    state: &mut BookmarkUi,
+    open: &mut Option<(String, TabTarget)>,
 ) {
     const SCROLL_ID: &str = "bookmarks";
 
@@ -79,12 +86,12 @@ pub(super) fn folder_menu(
     }
 
     scroll.show_rows(&mut list, height, items.len(), |ui, rows| {
-        for item in &items[rows] {
+        for i in rows {
             if ui.next_widget_position().y >= ui.clip_rect().bottom() {
                 break;
             }
 
-            match item {
+            match &items[i] {
                 Item::Link(link) => {
                     let icon = link
                         .icon
@@ -98,11 +105,9 @@ pub(super) fn folder_menu(
                         )
                         .on_hover_text(&link.url);
 
-                    if hit.clicked() || hit.middle_clicked() {
-                        *open = Some((
-                            link.url.clone(),
-                            hit.middle_clicked() || ui.input(|i| i.modifiers.command),
-                        ));
+                    state.context_click(&hit, parent, offset + i);
+                    if let Some(target) = bookmark_click(&hit) {
+                        *open = Some((link.url.clone(), target));
                         ui.close();
                     }
                 }
@@ -111,11 +116,21 @@ pub(super) fn folder_menu(
                     ui.add(egui::menu::SubMenuButton::new(title).button);
                 }
                 Item::Folder { title, children } => {
-                    ui.menu_button(title, |ui| {
-                        folder_menu(ui, children, menu_top, open);
-                    })
-                    .response
-                    .on_hover_text(title);
+                    let hit = ui
+                        .menu_button(title, |ui| {
+                            folder_menu(
+                                ui,
+                                children,
+                                &parent.child(offset + i),
+                                0,
+                                menu_top,
+                                state,
+                                open,
+                            );
+                        })
+                        .response
+                        .on_hover_text(title);
+                    state.context_click(&hit, parent, offset + i);
                 }
                 Item::Separator => {
                     let (rect, _) =
@@ -277,10 +292,10 @@ impl Browser {
         }
         ui.separator();
 
-        let label = if self.preferences.data.hide_bookmarks_bar {
-            "Show bookmarks bar"
-        } else {
+        let label = if self.show_bookmark_bar() {
             "Hide bookmarks bar"
+        } else {
+            "Show bookmarks bar"
         };
         if ui
             .add(Button::new(label).shortcut_text("Ctrl+Shift+B"))
@@ -293,20 +308,31 @@ impl Browser {
         let mut open = None;
         let menu_top = ui.next_widget_position().y;
         ui.menu_button("Bookmarks bar", |ui| {
-            folder_menu(ui, &self.bookmarks.data.bar, menu_top, &mut open);
+            folder_menu(
+                ui,
+                &self.bookmarks.data.bar,
+                &Location::BAR,
+                0,
+                menu_top,
+                &mut self.bookmark_ui,
+                &mut open,
+            );
         });
         if !self.bookmarks.data.menu.is_empty() {
             ui.separator();
             folder_menu(
                 ui,
                 &self.bookmarks.data.menu,
+                &Location::MENU,
+                0,
                 ui.next_widget_position().y,
+                &mut self.bookmark_ui,
                 &mut open,
             );
         }
 
-        if let Some((url, new_tab)) = open {
-            self.open_bookmark(ui.ctx(), &url, new_tab);
+        if let Some((url, target)) = open {
+            self.open_bookmark(ui.ctx(), &url, target);
         }
     }
 }

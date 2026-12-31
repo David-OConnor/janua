@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use eframe::egui::{Modifiers, Vec2, vec2};
 
 use super::{Engine, Reader, SERVER, Wire, header, server};
@@ -8,7 +8,18 @@ pub struct ContextMenu {
     pub view: u64,
     pub request: u64,
     pub position: Vec2,
+    pub can_copy: bool,
+    pub link_url: Option<String>,
     pub menus: Vec<Menu>,
+}
+
+#[repr(u8)]
+pub enum LinkAction {
+    NewTab = 1,
+    NewWindow = 2,
+    PrivateWindow = 3,
+    Download = 4,
+    SaveAs = 5,
 }
 
 pub struct Menu {
@@ -50,22 +61,15 @@ impl Menu {
     }
 }
 
-fn skip_url(r: &mut Reader) -> Result<()> {
-    if r.u8()? != 0 {
-        r.skip_text()?;
-        ensure!(r.u8()? == 0, "Blob URL in context menu");
-    }
-
-    Ok(())
-}
-
 impl ContextMenu {
     pub(in crate::engine) fn read(view: u64, request: u64, mut r: Reader) -> Result<Self> {
         r.u8()?; // Page, link, image or media
         let position = vec2(r.u32()? as i32 as f32, r.u32()? as i32 as f32);
-        r.take(2)?; // Editable, selection
+        r.u8()?; // Editable
+        let has_selection = r.u8()? != 0;
+
         if r.u8()? != 0 {
-            r.skip_text()?;
+            r.skip_text()?; // Selected text
         }
 
         if r.u8()? != 0 {
@@ -91,11 +95,15 @@ impl ContextMenu {
         }
 
         r.take(2)?;
-        skip_url(&mut r)?;
-        skip_url(&mut r)?;
-        r.u8()?;
+        let link_url = if r.u8()? != 0 { Some(r.url()?) } else { None };
         if r.u8()? != 0 {
-            skip_url(&mut r)?;
+            r.skip_url()?; // Resource URL
+        }
+        r.u8()?; // Image can be copied
+        if r.u8()? != 0 {
+            if r.u8()? != 0 {
+                r.skip_url()?; // Media URL
+            }
             r.take(9)?; // Media flags
             if r.u8()? != 0 {
                 r.take(8)?;
@@ -104,19 +112,30 @@ impl ContextMenu {
         if r.u8()? != 0 {
             r.skip_text()?;
         }
-        r.u8()?; // Hide default items
+
+        let hide_defaults = r.u8()? != 0;
         let menus = Menu::list(&mut r)?;
 
         Ok(Self {
             view,
             request,
             position,
+            can_copy: has_selection && !hide_defaults,
+            link_url: if hide_defaults { None } else { link_url },
             menus,
         })
     }
 }
 
 impl Engine {
+    pub fn link_action(&self, menu: &ContextMenu, action: LinkAction) {
+        self.view(server::CONTEXT_MENU_NAVIGATION_ACTION, menu.view, |b| {
+            b.put(menu.request);
+            b.put(0u8); // Link
+            b.put(action as u8);
+        });
+    }
+
     pub fn extension_menu_items(&mut self, view: u64, button: Option<&str>) -> u64 {
         let request = self.request_id();
         let id = if button.is_some() {

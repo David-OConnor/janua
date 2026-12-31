@@ -54,8 +54,9 @@ pub enum WindowRequest {
 }
 
 pub(super) struct PopupRequest {
-    request: u64,
+    request: Option<u64>,
     url: Url,
+    navigation: Option<String>,
     scripts_can_close: bool,
     name: String,
     focused: bool,
@@ -104,8 +105,9 @@ impl PopupRequest {
         );
 
         Ok(Self {
-            request,
+            request: Some(request),
             url,
+            navigation: None,
             scripts_can_close,
             name,
             focused,
@@ -304,11 +306,26 @@ fn size(r: &mut Reader) -> Result<Vec2> {
 }
 
 impl Engine {
+    pub fn open_window(&mut self, url: Url, navigation: Option<String>, scale: f32) {
+        let key = self.request_id();
+        let popup = PopupRequest {
+            request: None,
+            name: url.host_str().unwrap_or(url.as_str()).to_owned(),
+            url,
+            navigation,
+            scripts_can_close: false,
+            focused: true,
+            size: [1100, 760],
+        };
+        self.pending_popups.insert(key, popup);
+        self.create(key, scale);
+    }
+
     pub fn cancel_window_request(&mut self, request: u64) {
         self.extension_closes
             .retain(|_, (original, _)| *original != request);
         self.pending_popups
-            .retain(|_, popup| popup.request != request);
+            .retain(|_, popup| popup.request != Some(request));
     }
 
     pub(super) fn window_request(
@@ -378,8 +395,16 @@ impl Engine {
         popup: PopupRequest,
     ) -> Option<super::Event> {
         if view == 0 {
-            self.answer_window(popup.request, Err("Could not open popup"));
-            return None;
+            if let Some(id) = popup.navigation {
+                self.release_navigation(&id);
+            }
+
+            if let Some(request) = popup.request {
+                self.answer_window(request, Err("Could not open popup"));
+                return None;
+            }
+
+            return Some(super::Event::Notice("Could not open window.".into()));
         }
 
         self.attach(view);
@@ -390,8 +415,10 @@ impl Engine {
 
         // windows.create resolves with the window and tab from this report.
         self.report_popup(key, view, popup.size, popup.focused, false);
-        self.load(view, popup.url.as_str(), None);
-        self.answer_window(popup.request, Ok(Some(key)));
+        self.load(view, popup.url.as_str(), popup.navigation.as_deref());
+        if let Some(request) = popup.request {
+            self.answer_window(request, Ok(Some(key)));
+        }
 
         Some(super::Event::Extension(Event::OpenWindow {
             key,

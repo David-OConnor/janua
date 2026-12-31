@@ -66,6 +66,7 @@ fn code(key: Key) -> u8 {
     }
 }
 
+#[derive(Default)]
 struct Mouse {
     kind: u8,
     button: u8,
@@ -76,34 +77,76 @@ struct Mouse {
 }
 
 impl Input {
+    fn send_mouse(&mut self, engine: &Engine, view: u64, rect: Rect, scale: f32, mouse: Mouse) {
+        self.serial += 1;
+        engine.view(server::ENQUEUE_MOUSE_EVENT, view, |b| {
+            b.put(self.serial);
+            b.put(mouse.kind);
+
+            let local = (mouse.position - rect.min) * scale;
+            for point in [local, mouse.position.to_vec2() * scale] {
+                b.put(point.x.round() as i32);
+                b.put(point.y.round() as i32);
+            }
+
+            b.put(mouse.button);
+            b.put(self.buttons);
+            b.put(modifiers(mouse.modifiers));
+
+            for delta in [
+                mouse.delta,
+                mouse.delta * if mouse.precise { 3. } else { 1. },
+            ] {
+                b.put(f64::from(delta.x));
+                b.put(f64::from(delta.y));
+            }
+
+            b.put(mouse.precise);
+            b.put(0u8);
+            b.put(self.clicks);
+            b.put(false);
+            b.put(0u64);
+            b.extend([0; 5]); // Optional scrollbar, pen, gesture, pointer lock, autoscroll
+        });
+    }
+
+    pub fn leave(&mut self, engine: &Engine, view: u64, rect: Rect, input: &InputState) {
+        let Some(position) = self.position.take() else {
+            return;
+        };
+
+        let mouse = Mouse {
+            kind: 3,
+            position,
+            modifiers: input.modifiers,
+            ..Default::default()
+        };
+        self.send_mouse(engine, view, rect, input.pixels_per_point(), mouse);
+    }
+
     pub fn forward(
         &mut self,
         engine: &Engine,
         view: u64,
         rect: Rect,
-        scale: f32,
         input: &InputState,
+        interactive: bool,
         keyboard: bool,
     ) {
+        if !interactive && self.buttons == 0 {
+            return;
+        }
+
+        let scale = input.pixels_per_point();
         let mut events = input.events.iter().peekable();
         while let Some(event) = events.next() {
             let mut mouse = Mouse {
                 kind: 2,
-                button: 0,
-                position: self.position.unwrap_or_default(),
-                delta: Vec2::ZERO,
-                precise: false,
                 modifiers: input.modifiers,
+                ..Default::default()
             };
 
             match event {
-                Event::PointerMoved(pos) if rect.contains(*pos) || self.buttons != 0 => {
-                    mouse.position = *pos;
-                    self.position = Some(*pos);
-                }
-                Event::PointerMoved(_) | Event::PointerGone if self.position.take().is_some() => {
-                    mouse.kind = 3;
-                }
                 Event::PointerButton {
                     pos,
                     button,
@@ -117,6 +160,12 @@ impl Input {
                         PointerButton::Extra1 => 8,
                         PointerButton::Extra2 => 16,
                     };
+
+                    // A context menu can open between the press and release.
+                    if !interactive && (*pressed || self.buttons & bit == 0) {
+                        continue;
+                    }
+
                     mouse.kind = u8::from(!pressed);
                     mouse.button = bit;
                     mouse.modifiers = *modifiers;
@@ -136,6 +185,15 @@ impl Input {
                     } else {
                         self.buttons &= !bit;
                     }
+                }
+                _ if !interactive => continue,
+                Event::PointerMoved(pos) if rect.contains(*pos) || self.buttons != 0 => {
+                    mouse.position = *pos;
+                    self.position = Some(*pos);
+                }
+                Event::PointerMoved(_) | Event::PointerGone => {
+                    self.leave(engine, view, rect, input);
+                    continue;
                 }
                 Event::MouseWheel {
                     delta,
@@ -239,32 +297,7 @@ impl Input {
                 _ => continue,
             }
 
-            self.serial += 1;
-            engine.view(server::ENQUEUE_MOUSE_EVENT, view, |b| {
-                b.put(self.serial);
-                b.put(mouse.kind);
-                let local = (mouse.position - rect.min) * scale;
-                for point in [local, mouse.position.to_vec2() * scale] {
-                    b.put(point.x.round() as i32);
-                    b.put(point.y.round() as i32);
-                }
-                b.put(mouse.button);
-                b.put(self.buttons);
-                b.put(modifiers(mouse.modifiers));
-                for delta in [
-                    mouse.delta,
-                    mouse.delta * if mouse.precise { 3. } else { 1. },
-                ] {
-                    b.put(f64::from(delta.x));
-                    b.put(f64::from(delta.y));
-                }
-                b.put(mouse.precise);
-                b.put(0u8);
-                b.put(self.clicks);
-                b.put(false);
-                b.put(0u64);
-                b.extend([0; 5]); // Optional scrollbar, pen, gesture, pointer lock, autoscroll
-            });
+            self.send_mouse(engine, view, rect, scale, mouse);
         }
     }
 }

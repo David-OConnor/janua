@@ -56,8 +56,6 @@ Janua includes a Firefox-like / Chrome-like username and password management sys
 
 ### User overrides for style sheets
 
-### Load extensions from a manifest.json
-
 
 
 ## Compiling

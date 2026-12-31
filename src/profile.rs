@@ -22,6 +22,8 @@ pub struct MemorySettings {
 pub struct BrowsingSettings {
     pub languages: Vec<String>,
     pub autoscroll: bool,
+    pub focus_bookmark_tabs: bool,
+    pub focus_link_tabs: bool,
 }
 
 impl Default for BrowsingSettings {
@@ -29,6 +31,8 @@ impl Default for BrowsingSettings {
         Self {
             languages: vec!["en-US".into()],
             autoscroll: cfg!(windows),
+            focus_bookmark_tabs: true,
+            focus_link_tabs: false,
         }
     }
 }
@@ -48,10 +52,34 @@ pub struct DeveloperExtension {
     pub id: Option<String>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+pub enum BookmarksBar {
+    #[default]
+    Always,
+    NewTab,
+    Never,
+}
+
+fn read_bookmarks_bar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BookmarksBar, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting {
+        Mode(BookmarksBar),
+        Hidden(bool),
+    }
+
+    Ok(match Setting::deserialize(d)? {
+        Setting::Mode(mode) => mode,
+        Setting::Hidden(true) => BookmarksBar::Never,
+        Setting::Hidden(false) => BookmarksBar::Always,
+    })
+}
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub hide_bookmarks_bar: bool,
+    #[serde(alias = "hide_bookmarks_bar", deserialize_with = "read_bookmarks_bar")]
+    pub bookmarks_bar: BookmarksBar,
     pub pinned_tabs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,

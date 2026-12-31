@@ -19,8 +19,10 @@ pub mod server {
     pub const RESTORE_DISCARDED_STATE: u32 = 52;
     pub const DECLINE_DISCARD: u32 = 53;
     pub const FORGET_DISCARDED_STATE: u32 = 57;
+    pub const RELEASE_HELD_NAVIGATION: u32 = 58;
     pub const LOAD_HELD_NAVIGATION: u32 = 68;
     pub const TRAVERSE_THE_HISTORY_BY_DELTA: u32 = 70;
+    pub const CONTEXT_MENU_NAVIGATION_ACTION: u32 = 79;
     pub const TAB_MENU_ITEMS: u32 = 84;
     pub const TAB_MENU_ITEMS_REPLY: u32 = 85;
     pub const CLICK_EXTENSION_MENU_ITEM: u32 = 86;
@@ -101,6 +103,7 @@ pub mod client {
     pub const APP_DISPLAY_ERROR_DIALOG: u32 = 100;
     pub const APP_READ_CLIPBOARD_TEXT: u32 = 105;
     pub const APP_READ_CLIPBOARD_ITEM: u32 = 107;
+    pub const APP_ASK_USER_FOR_DOWNLOAD_PATH: u32 = 109;
     pub const SETTINGS_CHANGED: u32 = 112;
     pub const REFRESH_EXTENSION_MENU: u32 = 117;
     pub const REQUEST_CONTEXT_MENU: u32 = 118;
@@ -131,6 +134,8 @@ pub mod client {
     pub const URL_CHANGE: u32 = 170;
     pub const LOADING_STATE_CHANGE: u32 = 171;
     pub const CURSOR_CHANGE: u32 = 174;
+    pub const ENTER_TOOLTIP_AREA: u32 = 176;
+    pub const LEAVE_TOOLTIP_AREA: u32 = 177;
     pub const REQUEST_ALERT: u32 = 179;
     pub const REQUEST_CONFIRM: u32 = 181;
     pub const REQUEST_PROMPT: u32 = 183;
