@@ -3,7 +3,8 @@ use std::{fs, path::Path};
 use anyhow::Result;
 use eframe::egui::{
     self, Align2, Button, Color32, ComboBox, Context, CursorIcon, FontId, Id, Key, LayerId, Modal,
-    Order, Popup, Pos2, Rect, RectAlign, Response, ScrollArea, Sense, TextEdit, Ui, vec2,
+    Order, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response, ScrollArea, Sense, TextEdit,
+    Ui, vec2,
 };
 use rfd::FileDialog;
 use url::Url;
@@ -149,13 +150,10 @@ impl Browser {
     }
 
     pub(super) fn open_bookmark(&mut self, ctx: &Context, url: &str, new_tab: bool) {
-        if new_tab {
-            self.add_tab(true);
-        }
-
-        self.navigate(ctx, url);
-        if self.tabs[self.active].url == url {
-            self.tabs[self.active].pending_bookmark = Some(url.to_owned());
+        if let Some(index) = self.navigate_url(ctx, url, new_tab)
+            && self.tabs[index].url == url
+        {
+            self.tabs[index].pending_bookmark = Some(url.to_owned());
         }
     }
 
@@ -173,6 +171,7 @@ impl Browser {
         }
 
         let (visible, overflow) = bar_layout(ui, rect, items);
+        let menu_top = rect.bottom();
         let mut open = None;
         for (i, &r) in visible.iter().enumerate() {
             let item = &items[i];
@@ -211,9 +210,10 @@ impl Browser {
                 Item::Folder { children, .. } => {
                     Popup::menu(&response)
                         .id(response.id.with("folder"))
+                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                         .style(menu_style)
                         .show(|ui| {
-                            folder_menu(ui, children, &mut open);
+                            folder_menu(ui, children, menu_top, &mut open);
                         });
                 }
                 _ => {}
@@ -255,10 +255,11 @@ impl Browser {
             Popup::menu(&hit)
                 .align(RectAlign::BOTTOM_END)
                 .gap(3.)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                 .style(menu_style)
                 .show(|ui| {
                     let hidden = skip_separators(&items[visible.len()..]);
-                    folder_menu(ui, hidden, &mut open);
+                    folder_menu(ui, hidden, menu_top, &mut open);
                 });
         }
 

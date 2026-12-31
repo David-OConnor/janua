@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use aws_lc_sqlcipher as _;
 use rand::{Rng, rngs::OsRng};
 use rusqlite::{Connection, MAIN_DB, OpenFlags, TransactionBehavior, params};
 use tempfile::NamedTempFile;
@@ -131,10 +132,16 @@ fn open(path: &Path, key: &str, flags: OpenFlags) -> Result<Connection> {
     Ok(db)
 }
 
-fn check_new_key(key: &str) -> Result<()> {
+const MIN_PRIMARY_CHARS: usize = 6;
+
+pub fn primary_password_hint() -> String {
+    format!("Use at least {MIN_PRIMARY_CHARS} characters.")
+}
+
+pub fn check_new_key(key: &str) -> Result<()> {
     ensure!(
-        key.trim().chars().count() >= 12,
-        "Use at least 12 characters."
+        key.trim().chars().count() >= MIN_PRIMARY_CHARS,
+        primary_password_hint()
     );
 
     // SQLCipher reserves hex literals for raw keys, with or without a salt.

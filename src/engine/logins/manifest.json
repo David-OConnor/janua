@@ -1,0 +1,13 @@
+{
+  "manifest_version": 2,
+  "name": "Janua Passwords",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "passwords@janua.local" } },
+  "permissions": ["nativeMessaging"],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [{
+    "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+    "js": ["forms.js"],
+    "run_at": "document_start"
+  }]
+}

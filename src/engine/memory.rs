@@ -25,7 +25,6 @@ enum Pending {
 #[derive(Default)]
 pub(super) struct Memory {
     unloading: bool,
-    request: u64,
     pending: HashMap<u64, Pending>,
 }
 
@@ -54,9 +53,7 @@ impl Engine {
     }
 
     fn request(&mut self, id: u32, view: u64, pending: Pending, args: impl FnOnce(&mut Vec<u8>)) {
-        // CREATE_VIEW uses tab IDs from the low end.
-        self.memory.request += 1;
-        let request = u64::MAX - self.memory.request;
+        let request = self.request_id();
         let mut data = header(SERVER, id, request);
         data.put(view);
         args(&mut data);

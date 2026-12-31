@@ -1,6 +1,7 @@
 mod privacy;
 mod search;
 mod startup;
+mod updates;
 
 use eframe::egui::{
     self, Align, Color32, ComboBox, CursorIcon, FontId, Frame, Layout, Rect, RichText, ScrollArea,
@@ -35,6 +36,8 @@ enum Page {
     Memory,
     Privacy,
     Passwords,
+    Extensions,
+    Updates,
 }
 
 impl Page {
@@ -45,6 +48,8 @@ impl Page {
             Self::Memory => "Memory",
             Self::Privacy => "Privacy and security",
             Self::Passwords => "Passwords",
+            Self::Extensions => "Extensions",
+            Self::Updates => "Updates",
         }
     }
 }
@@ -59,6 +64,7 @@ pub(super) struct SettingsUi {
     edit_languages: bool,
     custom: Option<SearchEngine>,
     custom_error: Option<String>,
+    updater: software_manager::Updater,
 }
 
 impl SettingsUi {
@@ -97,6 +103,7 @@ impl Browser {
         sidebar.spacing_mut().interact_size.y = 28.;
         let search = sidebar.add(
             TextEdit::singleline(&mut self.settings.query)
+                .id(Self::settings_search_id())
                 .hint_text("Search settings")
                 .desired_width(f32::INFINITY)
                 .font(FontId::proportional(12.))
@@ -121,40 +128,44 @@ impl Browser {
             (Page::Memory, Icon::Memory),
             (Page::Privacy, Icon::Shield),
             (Page::Passwords, Icon::Key),
+            (Page::Extensions, Icon::Extensions),
+            (Page::Updates, Icon::Reload),
         ];
         sidebar.add_space(14.);
-        for (page, icon) in pages {
-            let (row, hit) =
-                sidebar.allocate_exact_size(vec2(sidebar.available_width(), 32.), Sense::click());
-            if self.settings.page == page && self.settings.query.is_empty() {
-                sidebar
-                    .painter()
-                    .rect_filled(row, 6., Color32::from_rgb(221, 226, 233));
-            } else if hit.hovered() {
-                sidebar
-                    .painter()
-                    .rect_filled(row, 6., Color32::from_black_alpha(10));
+        ScrollArea::vertical().show(&mut sidebar, |sidebar| {
+            for (page, icon) in pages {
+                let (row, hit) = sidebar
+                    .allocate_exact_size(vec2(sidebar.available_width(), 32.), Sense::click());
+                if self.settings.page == page && self.settings.query.is_empty() {
+                    sidebar
+                        .painter()
+                        .rect_filled(row, 6., Color32::from_rgb(221, 226, 233));
+                } else if hit.hovered() {
+                    sidebar
+                        .painter()
+                        .rect_filled(row, 6., Color32::from_black_alpha(10));
+                }
+                icons::draw(
+                    sidebar.painter(),
+                    row.left_center() + vec2(17., 0.),
+                    icon,
+                    INK,
+                    0.9,
+                );
+                sidebar.painter().text(
+                    row.left_center() + vec2(33., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    page.title(),
+                    FontId::proportional(if row.width() < 165. { 11. } else { 13. }),
+                    INK,
+                );
+                if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.save_new_tab_url();
+                    self.settings.page = page;
+                    self.settings.query.clear();
+                }
             }
-            icons::draw(
-                sidebar.painter(),
-                row.left_center() + vec2(17., 0.),
-                icon,
-                INK,
-                0.9,
-            );
-            sidebar.painter().text(
-                row.left_center() + vec2(33., 0.),
-                egui::Align2::LEFT_CENTER,
-                page.title(),
-                FontId::proportional(if row.width() < 165. { 11. } else { 13. }),
-                INK,
-            );
-            if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                self.save_new_tab_url();
-                self.settings.page = page;
-                self.settings.query.clear();
-            }
-        }
+        });
 
         let query = self.settings.query.trim().to_lowercase();
         let mut content = ui.new_child(
@@ -164,7 +175,7 @@ impl Browser {
         );
         if self.settings.passwords_visible() {
             if let Some(url) = self.passwords.show(&mut content) {
-                let index = self.add_tab(true);
+                let index = self.add_tab(false);
                 self.open(ui.ctx(), index, url, None);
             }
 
@@ -194,6 +205,8 @@ impl Browser {
                             Page::Startup => self.startup_page(ui, filter),
                             Page::Memory => self.memory_page(ui, filter),
                             Page::Privacy => self.privacy_page(ui, filter),
+                            Page::Extensions => self.extensions_page(ui, filter),
+                            Page::Updates => self.updates_page(ui, filter),
                             Page::Passwords => {
                                 let matches =
                                     "passwords logins accounts vault credentials".contains(filter);
@@ -212,6 +225,124 @@ impl Browser {
                 ui.add_space(16.);
             });
         });
+    }
+
+    fn extensions_page(&mut self, ui: &mut Ui, query: &str) -> bool {
+        let manage =
+            "manage extensions add-ons addons plugins install update remove permissions xpi"
+                .contains(query);
+        let unsigned = "allow unsigned extensions advanced zip".contains(query);
+        let folders = &self.preferences.data.developer_extensions;
+        let developer = "developer extensions load unpacked local folder manifest.json"
+            .contains(query)
+            || folders
+                .iter()
+                .any(|ext| ext.name.to_lowercase().contains(query));
+        if !manage && !unsigned && !developer {
+            return false;
+        }
+
+        heading(ui, Page::Extensions);
+        if manage {
+            section(ui, "Manage extensions", |ui| {
+                setting(
+                    ui,
+                    "Installed extensions",
+                    "Install or update from a file, review permissions, and turn extensions on or off.",
+                    90.,
+                    |ui| {
+                        if ui
+                            .add_sized([90., 28.], egui::Button::new("Manage…"))
+                            .clicked()
+                        {
+                            self.open_extensions(ui.ctx());
+                        }
+                    },
+                );
+            });
+        }
+
+        if developer {
+            section(ui, "Developer extensions", |ui| {
+                setting(
+                    ui,
+                    "Load an unpacked extension",
+                    "Choose manifest.json in a folder you trust.",
+                    135.,
+                    |ui| {
+                        if ui
+                            .add_sized([135., 28.], egui::Button::new("Choose manifest…"))
+                            .clicked()
+                        {
+                            self.extensions.choose_manifest = true;
+                        }
+                    },
+                );
+
+                let mut remove = None;
+                let folders = &self.preferences.data.developer_extensions;
+                for (index, extension) in folders.iter().enumerate() {
+                    ui.separator();
+                    setting(
+                        ui,
+                        &extension.name,
+                        &extension.folder.to_string_lossy(),
+                        90.,
+                        |ui| {
+                            if ui
+                                .add_sized([90., 28.], egui::Button::new("Remove"))
+                                .clicked()
+                            {
+                                remove = Some(index);
+                            }
+                        },
+                    );
+                }
+
+                if let Some(index) = remove {
+                    let mut prefs = self.preferences.data.clone();
+                    prefs.developer_extensions.remove(index);
+                    self.save_preferences(prefs);
+                }
+
+                ui.label(
+                    RichText::new(
+                        "Restart Janua after adding, editing or removing a developer extension.",
+                    )
+                    .color(MUTED)
+                    .size(12.),
+                );
+            });
+        }
+
+        if unsigned {
+            section(ui, "Advanced", |ui| {
+                if self.engine.is_none()
+                    && self.error.is_some()
+                    && !ui.button("Retry loading extension settings").clicked()
+                {
+                    return;
+                }
+
+                let engine = self.engine(ui.ctx());
+                let Some(mut allow) = engine.allow_unsigned_extensions() else {
+                    ui.weak("Loading extension settings…");
+                    return;
+                };
+
+                switch(
+                    ui,
+                    "Allow unsigned extensions",
+                    "Only install packages you trust. Turning this off disables unsigned packages. Developer folders are managed separately.",
+                    &mut allow,
+                );
+                if engine.allow_unsigned_extensions() != Some(allow) {
+                    engine.set_allow_unsigned_extensions(allow);
+                }
+            });
+        }
+
+        true
     }
 
     fn memory_page(&mut self, ui: &mut Ui, query: &str) -> bool {

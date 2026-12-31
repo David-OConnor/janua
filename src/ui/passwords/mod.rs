@@ -1,4 +1,5 @@
 mod manager;
+mod site;
 
 use std::{
     path::PathBuf,
@@ -23,11 +24,11 @@ use super::{
     chrome::{INK, LINE, MUTED},
     icons::{self, Icon},
 };
-use crate::passwords::Vault;
+use crate::passwords::{Vault, check_new_key, primary_password_hint};
 use manager::{Manager, Panel};
+pub(super) use site::LoginForm;
 
 const BLUE: Color32 = Color32::from_rgb(36, 93, 177);
-const LOCK_AFTER: Duration = Duration::from_secs(300);
 const CLEAR_AFTER: Duration = Duration::from_secs(30);
 
 pub(super) struct PasswordUi {
@@ -37,7 +38,8 @@ pub(super) struct PasswordUi {
     error: Option<String>,
     opening: Option<Receiver<Result<Vault>>>,
     manager: Option<Manager>,
-    activity: Instant,
+    prompt: Option<site::Prompt>,
+    protect_typing: bool,
 }
 
 struct Copied {
@@ -88,12 +90,18 @@ impl PasswordUi {
             error: None,
             opening: None,
             manager: None,
-            activity: Instant::now(),
+            prompt: None,
+            protect_typing: false,
         }
     }
 
     pub(super) fn lock(&mut self) {
         self.manager = None;
+        self.prompt = None;
+        self.clear_unlock_form();
+    }
+
+    fn clear_unlock_form(&mut self) {
         self.opening = None;
         self.key = Zeroizing::default();
         self.repeat = Zeroizing::default();
@@ -101,6 +109,8 @@ impl PasswordUi {
     }
 
     pub(super) fn tick(&mut self, ctx: &Context, visible: bool) {
+        let visible = visible || self.unlocking_site();
+
         if let Some(rx) = &self.opening {
             let result = match rx.try_recv() {
                 Ok(result) => result.and_then(Manager::new),
@@ -112,32 +122,23 @@ impl PasswordUi {
             self.opening = None;
 
             match result {
-                Ok(manager) => self.manager = Some(manager),
+                Ok(manager) => {
+                    self.protect_typing = false;
+                    self.manager = Some(manager);
+                }
                 Err(err) => self.error = Some(err.to_string()),
             }
         }
 
-        if self.manager.is_none() && self.key.is_empty() && self.repeat.is_empty() {
-            return;
-        }
-
-        if self.activity.elapsed() >= LOCK_AFTER || (!visible && self.manager.is_none()) {
-            self.lock();
-            return;
-        }
-
-        let focused = visible && ctx.input(|i| i.focused);
-        if focused && ctx.input(|i| !i.events.is_empty()) {
-            self.activity = Instant::now();
-        }
-
-        ctx.request_repaint_after(LOCK_AFTER.saturating_sub(self.activity.elapsed()));
-
         let Some(manager) = &mut self.manager else {
+            if !visible && (!self.key.is_empty() || !self.repeat.is_empty()) {
+                self.clear_unlock_form();
+            }
+
             return;
         };
 
-        if !focused {
+        if !visible || !ctx.input(|i| i.focused) {
             manager.reveal = false;
         }
 
@@ -198,13 +199,13 @@ impl PasswordUi {
                         );
                         icons::draw(ui.painter(), icon.center(), Icon::Key, BLUE, 1.24);
                         ui.label(RichText::new("Passwords").size(22.).strong());
-                        self.unlock_form(ui, create);
+                        self.unlock_form(ui, create, false);
                     });
             });
         });
     }
 
-    fn unlock_form(&mut self, ui: &mut Ui, create: bool) {
+    fn unlock_form(&mut self, ui: &mut Ui, create: bool, focus: bool) {
         if self.opening.is_some() {
             ui.spinner();
             ui.label("Opening passwords…");
@@ -220,29 +221,36 @@ impl PasswordUi {
         ui.add_space(4.);
 
         let key = field(ui, "Primary password", &mut self.key, true);
+        if focus {
+            key.request_focus();
+        }
+
         if key.changed() {
-            self.activity = Instant::now();
+            self.error = None;
         }
 
         let mut submit = enter(ui, &key);
         if create {
             let repeat = field(ui, "Confirm primary password", &mut self.repeat, true);
             if repeat.changed() {
-                self.activity = Instant::now();
+                self.error = None;
             }
+
             if submit {
                 repeat.request_focus();
             }
 
             submit = enter(ui, &repeat);
+        }
+
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if create {
             ui.label(
-                RichText::new("Use at least 12 characters.")
+                RichText::new(primary_password_hint())
                     .color(MUTED)
                     .size(12.),
             );
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
         }
 
         let label = if create {
@@ -251,25 +259,20 @@ impl PasswordUi {
             "Unlock"
         };
         if primary(ui, label) || submit {
-            if create && self.key != self.repeat {
+            if create && let Err(err) = check_new_key(&self.key) {
+                self.error = Some(err.to_string());
+            } else if create && self.key != self.repeat {
                 self.error = Some("The passwords don't match.".into());
-                return;
+            } else {
+                self.open(ui.ctx(), create);
             }
-
-            self.open(ui.ctx(), create);
         }
-        ui.label(
-            RichText::new("Locks after 5 minutes of inactivity.")
-                .color(MUTED)
-                .size(12.),
-        );
     }
 
     fn open(&mut self, ctx: &Context, create: bool) {
         let path = self.path.clone();
         let key = std::mem::take(&mut self.key);
         self.repeat = Zeroizing::default();
-        self.activity = Instant::now();
         self.error = None;
 
         let (tx, rx) = mpsc::channel();

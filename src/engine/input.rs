@@ -17,7 +17,7 @@ pub struct Input {
     clicks: u32,
 }
 
-fn modifiers(m: Modifiers) -> u32 {
+pub(super) fn modifiers(m: Modifiers) -> u32 {
     u32::from(m.alt)
         | (u32::from(m.ctrl) << 1)
         | (u32::from(m.shift) << 2)

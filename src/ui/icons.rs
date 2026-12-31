@@ -21,8 +21,10 @@ pub(super) enum Icon {
     Star(bool),
     Globe,
     Folder,
+    Downloads,
     Memory,
     Shield,
+    Extensions,
     Key,
     Eye(bool),
     Search,
@@ -138,6 +140,14 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
                 stroke,
             ));
         }
+        Icon::Downloads => {
+            line([at(0., -8.), at(0., 3.)]);
+            p.add(Shape::line(
+                vec![at(-5., -1.), at(0., 4.), at(5., -1.)],
+                stroke,
+            ));
+            line([at(-7., 8.), at(7., 8.)]);
+        }
         Icon::Folder => {
             p.add(Shape::closed_line(
                 vec![
@@ -209,6 +219,24 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
             if hidden {
                 line([at(-7., -7.), at(7., 7.)]);
             }
+        }
+        Icon::Extensions => {
+            let mut points = vec![at(-7., -6.), at(-3., -6.)];
+            for i in 0..=12 {
+                let a = PI * i as f32 / 12.;
+                points.push(at(-0.5 - 2.5 * a.cos(), -6. - 2.5 * a.sin()));
+            }
+            points.extend([at(6., -6.), at(6., -2.)]);
+            for i in 0..=12 {
+                let a = PI * i as f32 / 12.;
+                points.push(at(6. + 2.5 * a.sin(), 0.5 - 2.5 * a.cos()));
+            }
+            points.extend([at(6., 7.), at(-7., 7.), at(-7., 3.)]);
+            for i in 0..=12 {
+                let a = PI * i as f32 / 12.;
+                points.push(at(-7. + 2.5 * a.sin(), 0.5 + 2.5 * a.cos()));
+            }
+            p.add(Shape::closed_line(points, stroke));
         }
         Icon::Search => {
             p.circle_stroke(at(-1.5, -1.5), 5.8 * scale, stroke);

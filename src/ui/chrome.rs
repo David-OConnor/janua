@@ -18,9 +18,9 @@ use crate::engine::{Action, Input};
 const NAVY: Color32 = Color32::from_rgb(17, 39, 71);
 pub(super) const INK: Color32 = Color32::from_rgb(35, 56, 85);
 pub(super) const MUTED: Color32 = Color32::from_rgb(94, 113, 139);
-const BAR: Color32 = Color32::from_rgb(238, 243, 249);
+pub(super) const BAR: Color32 = Color32::from_rgb(238, 243, 249);
 pub(super) const LINE: Color32 = Color32::from_rgb(206, 217, 231);
-const BLUE: Color32 = Color32::from_rgb(52, 119, 191);
+pub(super) const BLUE: Color32 = Color32::from_rgb(52, 119, 191);
 const GOLD: Color32 = Color32::from_rgb(255, 190, 76);
 const TAB_SPACING: f32 = 4.;
 const PINNED_WIDTH: f32 = 38.;
@@ -227,7 +227,8 @@ impl Browser {
         let reveal = self.reveal_tab || self.tab_strip_state != state;
         self.tab_strip_state = state;
 
-        let count = self.tabs.len() - self.pinned;
+        let pinned_count = self.pinned;
+        let count = self.tabs.len() - pinned_count;
         let space = area.width() - 42.;
         let pinned_width = (self.pinned as f32 * (PINNED_WIDTH + TAB_SPACING)).min(if count > 0 {
             space * 0.5
@@ -350,6 +351,15 @@ impl Browser {
                         close = Some(i);
                         ui.close();
                     }
+                    if let (Some(engine), Some(view)) = (&mut self.engine, tab.view) {
+                        super::extensions::menus::chrome_items(
+                            ui,
+                            &mut self.extensions.menu,
+                            engine,
+                            view,
+                            None,
+                        );
+                    }
                 });
 
                 if hit.middle_clicked() || hit.clicked() && over_close {
@@ -366,9 +376,9 @@ impl Browser {
             }
         };
 
-        if self.pinned > 0 {
+        if pinned_count > 0 {
             strip(ui, "pinned", strip_rect.with_max_x(split), |ui| {
-                draw_tabs(ui, 0..self.pinned, PINNED_WIDTH);
+                draw_tabs(ui, 0..pinned_count, PINNED_WIDTH);
             });
         }
         if count > 0 {
@@ -377,7 +387,7 @@ impl Browser {
                 "tabs",
                 strip_rect.with_min_x(split).with_max_x(right),
                 |ui| {
-                    draw_tabs(ui, self.pinned..self.tabs.len(), width);
+                    draw_tabs(ui, pinned_count..pinned_count + count, width);
                 },
             );
         }
@@ -444,10 +454,12 @@ impl Browser {
             }
         }
 
+        self.downloads_button(ui, at(area.right() - 26.));
+        let right = self.extension_toolbar(ui, area.with_max_x(area.right() - 36.));
         let field = area
             .shrink2(vec2(0., 6.))
             .with_min_x(114.)
-            .with_max_x(area.right() - 11.);
+            .with_max_x(right);
         let id = Self::address_id();
         let editing = ctx.memory(|m| m.has_focus(id)) || self.focus_address;
         ui.painter().rect_filled(field, 9, Color32::WHITE);
@@ -469,7 +481,16 @@ impl Browser {
             0.82,
         );
 
-        let text_rect = field.shrink2(vec2(34., 0.));
+        let mut text_rect = field.shrink2(vec2(34., 0.));
+        if self.passwords.has_site_prompt() {
+            let key = at(field.right() - 50.);
+            text_rect.max.x = key.left() - 2.;
+            ui.painter()
+                .rect_filled(key, 7., Color32::from_rgb(218, 235, 255));
+            if icons::button(ui, key, Icon::Key, "Dismiss password prompt", true).clicked() {
+                self.passwords.close_site(&mut self.tabs[self.active]);
+            }
+        }
         if self.reveal_tab && !self.focus_address {
             ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
@@ -567,24 +588,29 @@ impl Browser {
         }
 
         let blocked = self.blocked(ctx);
+        let keyboard = !blocked
+            && !self.editing_chrome(ctx)
+            && !self.extensions.sidebar_keyboard()
+            && ctx.input(|i| i.focused);
+        if tab.url.is_empty() {
+            p.rect_filled(rect, 0, Color32::from_rgb(249, 251, 254));
+            let center = rect.center() - vec2(0., rect.height() * 0.1);
+            p.image(
+                self.icon.id(),
+                Rect::from_center_size(center - vec2(0., 31.), vec2(76., 76.)),
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            p.text(
+                center + vec2(0., 36.),
+                Align2::CENTER_CENTER,
+                "Janua",
+                FontId::proportional(32.),
+                NAVY,
+            );
+        }
+
         let (Some(view), Some(engine)) = (view, &mut self.engine) else {
-            if !tab.loading {
-                p.rect_filled(rect, 0, Color32::from_rgb(249, 251, 254));
-                let center = rect.center() - vec2(0., rect.height() * 0.1);
-                p.image(
-                    self.icon.id(),
-                    Rect::from_center_size(center - vec2(0., 31.), vec2(76., 76.)),
-                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                    Color32::WHITE,
-                );
-                p.text(
-                    center + vec2(0., 36.),
-                    Align2::CENTER_CENTER,
-                    "Janua",
-                    FontId::proportional(32.),
-                    NAVY,
-                );
-            }
             return;
         };
 
@@ -596,13 +622,14 @@ impl Browser {
             self.viewport = (size, scale);
         }
 
-        let keyboard = !blocked
-            && !ctx.memory(|m| m.has_focus(Self::address_id()))
-            && ctx.input(|i| i.focused);
         if changed || keyboard != self.focused {
             self.focused = keyboard;
             engine.focus(view, keyboard);
         }
+        if tab.url.is_empty() {
+            return;
+        }
+
         if let Some(texture) = engine.texture(view, ctx) {
             p.image(
                 texture.id(),

@@ -1,9 +1,12 @@
 use eframe::egui::{
     self, Align, Button, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior, Rect, ScrollArea,
-    Sense, Ui, ViewportCommand, pos2, vec2,
+    Sense, Ui, UiBuilder, ViewportCommand, pos2, scroll_area, vec2,
 };
 
-use super::Browser;
+use super::{
+    Browser,
+    icons::{self, Icon},
+};
 use crate::{bookmarks::Item, engine::Action};
 
 const MENU_CENTER_X: f32 = 23.;
@@ -19,61 +22,113 @@ pub(super) fn menu_style(style: &mut egui::Style) {
     style.visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
 }
 
-pub(super) fn folder_menu(ui: &mut Ui, items: &[Item], open: &mut Option<(String, bool)>) {
+pub(super) fn folder_menu(
+    ui: &mut Ui,
+    items: &[Item],
+    menu_top: f32,
+    open: &mut Option<(String, bool)>,
+) {
+    const SCROLL_ID: &str = "bookmarks";
+
     ui.set_width(258.);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+
     if items.is_empty() {
         ui.weak("Empty folder");
         return;
     }
 
     let height = ui.spacing().interact_size.y;
-    ScrollArea::vertical()
-        .max_height((ui.ctx().content_rect().height() - 202.).clamp(94., 510.))
-        .show_rows(ui, height, items.len(), |ui, rows| {
-            for item in &items[rows] {
-                match item {
-                    Item::Link(link) => {
-                        let icon = link
-                            .icon
-                            .as_ref()
-                            .and_then(|icon| icon.texture(ui.ctx()))
-                            .map(|texture| egui::Image::new((texture.id(), vec2(16., 16.))));
-                        let hit = ui
-                            .add(
-                                Button::opt_image_and_text(icon, Some(link.title.as_str().into()))
-                                    .truncate(),
-                            )
-                            .on_hover_text(&link.url);
-                        if hit.clicked() || hit.middle_clicked() {
-                            *open = Some((
-                                link.url.clone(),
-                                hit.middle_clicked() || ui.input(|i| i.modifiers.command),
-                            ));
-                            ui.close();
-                        }
-                    }
-                    Item::Folder { title, children } => {
-                        ui.menu_button(title, |ui| {
-                            folder_menu(ui, children, open);
-                        })
-                        .response
-                        .on_hover_text(title);
-                    }
-                    Item::Separator => {
-                        let (rect, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), height),
-                            Sense::hover(),
-                        );
-                        ui.painter().hline(
-                            rect.x_range(),
-                            rect.center().y,
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
+    let gap = ui.spacing().item_spacing.y;
+    let step = height + gap;
+
+    let margins = egui::Frame::popup(ui.style()).total_margin().sum().y;
+    let available = ui.ctx().content_rect().bottom() - menu_top - margins;
+    let capacity = ((available + gap) / step).floor().max(2.) as usize;
+    let visible = if items.len() > capacity {
+        capacity - 1
+    } else {
+        items.len()
+    };
+
+    // Allocate whole rows beyond egui's default popup height.
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), visible as f32 * step - gap));
+    let mut list = ui.new_child(UiBuilder::new().max_rect(rect));
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(SCROLL_ID)
+        .min_scrolled_height(height);
+    let mut over_arrow = false;
+
+    if visible < items.len() {
+        let id = list.make_persistent_id(egui::IdSalt::new(SCROLL_ID));
+        let offset = scroll_area::State::load(ui.ctx(), id)
+            .unwrap_or_default()
+            .clamped_offset()
+            .y;
+        let end = (items.len() - visible) as f32 * step;
+
+        let (_, button) = ui.allocate_space(vec2(ui.available_width(), height));
+        let hit = icons::button(ui, button, Icon::Down, "Scroll down", offset < end);
+        over_arrow = hit.contains_pointer();
+
+        if hit.clicked() {
+            let page = (rect.height() - height).max(step);
+            let next = (offset / step).ceil() * step + page;
+            scroll = scroll.vertical_scroll_offset(next.min(end));
+        }
+    }
+
+    scroll.show_rows(&mut list, height, items.len(), |ui, rows| {
+        for item in &items[rows] {
+            if ui.next_widget_position().y >= ui.clip_rect().bottom() {
+                break;
+            }
+
+            match item {
+                Item::Link(link) => {
+                    let icon = link
+                        .icon
+                        .as_ref()
+                        .and_then(|icon| icon.texture(ui.ctx()))
+                        .map(|texture| egui::Image::new((texture.id(), vec2(16., 16.))));
+                    let hit = ui
+                        .add(
+                            Button::opt_image_and_text(icon, Some(link.title.as_str().into()))
+                                .truncate(),
+                        )
+                        .on_hover_text(&link.url);
+
+                    if hit.clicked() || hit.middle_clicked() {
+                        *open = Some((
+                            link.url.clone(),
+                            hit.middle_clicked() || ui.input(|i| i.modifiers.command),
+                        ));
+                        ui.close();
                     }
                 }
+                // egui checks submenu hover against the unclipped row.
+                Item::Folder { title, .. } if over_arrow => {
+                    ui.add(egui::menu::SubMenuButton::new(title).button);
+                }
+                Item::Folder { title, children } => {
+                    ui.menu_button(title, |ui| {
+                        folder_menu(ui, children, menu_top, open);
+                    })
+                    .response
+                    .on_hover_text(title);
+                }
+                Item::Separator => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.center().y,
+                        ui.visuals().widgets.noninteractive.bg_stroke,
+                    );
+                }
             }
-        });
+        }
+    });
 }
 
 impl Browser {
@@ -142,7 +197,27 @@ impl Browser {
                 self.open_passwords();
                 ui.close();
             }
+            if ui.button("Extensions").clicked() {
+                self.open_extensions(ui.ctx());
+                ui.close();
+            }
             ui.separator();
+
+            let tab = &self.tabs[self.active];
+            let find = if tab.is_local_settings() {
+                "Search settings"
+            } else {
+                "Find in page"
+            };
+            if ui
+                .add_enabled(tab.can_find(), Button::new(find).shortcut_text("Ctrl+F"))
+                .clicked()
+            {
+                self.focus_find = true;
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+
             ui.add_enabled_ui(self.tabs[self.active].view.is_some(), |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(9.);
@@ -216,12 +291,18 @@ impl Browser {
         }
 
         let mut open = None;
+        let menu_top = ui.next_widget_position().y;
         ui.menu_button("Bookmarks bar", |ui| {
-            folder_menu(ui, &self.bookmarks.data.bar, &mut open);
+            folder_menu(ui, &self.bookmarks.data.bar, menu_top, &mut open);
         });
         if !self.bookmarks.data.menu.is_empty() {
             ui.separator();
-            folder_menu(ui, &self.bookmarks.data.menu, &mut open);
+            folder_menu(
+                ui,
+                &self.bookmarks.data.menu,
+                ui.next_widget_position().y,
+                &mut open,
+            );
         }
 
         if let Some((url, new_tab)) = open {

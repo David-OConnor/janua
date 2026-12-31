@@ -1,5 +1,5 @@
 //! Ladybird 2026.53.0, Services/Hub/{HubServer,HubClient}.ipc.
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use super::{messages::server, platform::Attachment};
 
@@ -86,6 +86,50 @@ impl<'a> Reader<'a> {
     pub fn skip_text(&mut self) -> Result<()> {
         let len = self.u32()? as usize;
         self.take(len)?;
+
+        Ok(())
+    }
+
+    pub fn skip_url(&mut self) -> Result<()> {
+        fn skip_host(r: &mut Reader) -> Result<()> {
+            match r.u8()? {
+                0 => {
+                    r.take(4)?; // IPv4
+                }
+                1..=3 => r.skip_text()?, // Length-prefixed IPv6, domain or opaque host
+                _ => bail!("Invalid URL host"),
+            }
+
+            Ok(())
+        }
+
+        self.skip_text()?;
+        if self.u8()? == 0 {
+            return Ok(());
+        }
+
+        // A blob URL also carries a token and origin.
+        if self.u8()? != 0 {
+            self.u64()?;
+        }
+        if self.u8()? != 0 {
+            self.skip_text()?; // Opaque origin nonce
+            self.u8()?; // Origin type
+            if self.u8()? == 0 {
+                return Ok(()); // No precursor
+            }
+        }
+
+        if self.u8()? != 0 {
+            self.skip_text()?; // Scheme
+        }
+        skip_host(self)?;
+        if self.u8()? != 0 {
+            self.take(2)?; // Port
+        }
+        if self.u8()? != 0 {
+            skip_host(self)?; // Domain
+        }
 
         Ok(())
     }

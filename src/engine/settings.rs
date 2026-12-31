@@ -11,6 +11,20 @@ use crate::profile::Preferences;
 
 pub const CLEAR_DATA: &str = "about:settings#clearBrowsingData";
 
+#[derive(Deserialize)]
+pub(super) struct HubSettings {
+    #[serde(flatten)]
+    privacy: PrivacySettings,
+    #[serde(rename = "configVariables")]
+    config: Config,
+}
+
+#[derive(Deserialize)]
+struct Config {
+    #[serde(rename = "extensions.allow_unsigned")]
+    allow_unsigned: bool,
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacySettings {
@@ -88,19 +102,34 @@ impl Engine {
         let len = r.u32()? as usize;
         let json = r.take(len)?;
         if r.u64()? == self.settings_change {
-            self.privacy = Some(serde_json::from_slice(json)?);
+            self.settings = Some(serde_json::from_slice(json)?);
         }
 
         Ok(())
     }
 
     pub fn privacy(&self) -> Option<PrivacySettings> {
-        self.privacy
+        self.settings.as_ref().map(|s| s.privacy)
     }
 
     pub fn set_privacy(&mut self, privacy: PrivacySettings) {
         self.update_settings(serde_json::json!(privacy));
-        self.privacy = Some(privacy);
+        if let Some(settings) = &mut self.settings {
+            settings.privacy = privacy;
+        }
+    }
+
+    pub fn allow_unsigned_extensions(&self) -> Option<bool> {
+        self.settings.as_ref().map(|s| s.config.allow_unsigned)
+    }
+
+    pub fn set_allow_unsigned_extensions(&mut self, allow: bool) {
+        self.update_settings(serde_json::json!({
+            "configVariables": { "extensions.allow_unsigned": allow }
+        }));
+        if let Some(settings) = &mut self.settings {
+            settings.config.allow_unsigned = allow;
+        }
     }
 
     pub fn open_data_dialog(&mut self, view: u64) {

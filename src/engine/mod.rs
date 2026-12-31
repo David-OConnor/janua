@@ -1,5 +1,8 @@
 //! Ladybird 2026.53.0 UI endpoint.
+mod downloads;
+pub mod extensions;
 mod input;
+pub mod logins;
 mod memory;
 mod messages;
 #[cfg(windows)]
@@ -23,15 +26,20 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui::{self, CursorIcon};
+use extensions::menus::{ContextMenu, Menu};
 use messages::{client, server};
 use surface::Surface;
 use wire::{CLIENT, Packet, Reader, SERVER, Wire, header};
 
+use crate::profile::DeveloperExtension;
+
+pub use downloads::{Download, DownloadStatus};
 pub use input::Input;
 pub use memory::Discarded;
 pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
 
 const VERSION: &str = "2026.53.0";
+const MAIN_WINDOW: u64 = 1;
 
 pub enum Event {
     Created {
@@ -52,13 +60,18 @@ pub enum Event {
     Title(u64, String),
     Url(u64, String),
     Loading(u64, bool),
+    Find(u64, u64, Option<u64>),
+    SelectedText(u64, String),
     History(u64, bool, bool),
     HistoryCleared(i64),
+    DownloadStarted,
     TimeRange(TimeRangeMenu),
     Hover(u64, String),
     Favicon(u64, Option<egui::ColorImage>),
     Cursor(u64, CursorIcon),
     Crash(u64, bool),
+    Form(logins::Form),
+    Extension(extensions::Event),
     Notice(String),
 }
 
@@ -74,6 +87,9 @@ pub enum Action {
     Copy,
     Cut,
     SelectAll,
+    FindNext,
+    FindPrevious,
+    EndFind,
 }
 
 fn executable() -> PathBuf {
@@ -116,17 +132,27 @@ struct Outgoing {
 pub struct Engine {
     tx: Sender<Outgoing>,
     rx: Receiver<Result<Packet>>,
+    forms: Receiver<Event>,
+    fills: mpsc::SyncSender<logins::Fill>,
     surfaces: HashMap<u64, Surface>,
+    next_request: u64,
     memory: memory::Memory,
     settings_change: u64,
-    privacy: Option<PrivacySettings>,
+    settings: Option<settings::HubSettings>,
     data_dialog: Option<u64>,
+    downloads: Vec<Download>,
+    extension_closes: HashMap<u64, (u64, u64)>,
+    pending_popups: HashMap<u64, extensions::PopupRequest>,
 }
 
 fn connect(
     profile: &Path,
+    developer_extensions: &[DeveloperExtension],
     commands: Receiver<Outgoing>,
     deliver: impl Fn(Result<Packet>) -> bool,
+    forms: mpsc::SyncSender<Event>,
+    fills: Receiver<logins::Fill>,
+    ctx: egui::Context,
 ) -> Result<()> {
     let path = executable();
     let mut check = Command::new(&path);
@@ -154,6 +180,23 @@ fn connect(
         .arg(format!("--ui-info={}", wire::ui_info()))
         .arg("--profile-path")
         .arg(profile);
+
+    if logins::start(&mut cmd, profile, forms.clone(), fills, ctx.clone()).is_err() {
+        let _ = forms.send(Event::Notice(
+            "Could not start website password integration.".into(),
+        ));
+        ctx.request_repaint();
+    }
+
+    for extension in developer_extensions {
+        if let Err(err) = extensions::developer::load(&mut cmd, extension) {
+            let _ = forms.send(Event::Notice(format!(
+                "Could not load {}. {err:#}",
+                extension.name
+            )));
+            ctx.request_repaint();
+        }
+    }
 
     let (mut child, mut reader, mut writer) = platform::spawn(&mut cmd)?;
     writer.send(&header(SERVER, server::INITIALIZE, 1), None)?;
@@ -210,9 +253,16 @@ fn connect(
 }
 
 impl Engine {
-    pub fn start(ctx: egui::Context, profile: PathBuf) -> Self {
+    pub fn start(
+        ctx: egui::Context,
+        profile: PathBuf,
+        developer_extensions: &[DeveloperExtension],
+    ) -> Self {
+        let developer_extensions = developer_extensions.to_vec();
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::sync_channel(256);
+        let (send_form, forms) = mpsc::sync_channel(16);
+        let (fills, receive_fill) = mpsc::sync_channel(4);
 
         thread::spawn(move || {
             let deliver = |event| {
@@ -222,7 +272,15 @@ impl Engine {
                 open
             };
 
-            if let Err(err) = connect(&profile, commands, deliver) {
+            if let Err(err) = connect(
+                &profile,
+                &developer_extensions,
+                commands,
+                deliver,
+                send_form,
+                receive_fill,
+                ctx.clone(),
+            ) {
                 deliver(Err(err));
             }
         });
@@ -230,11 +288,17 @@ impl Engine {
         Self {
             tx,
             rx,
+            forms,
+            fills,
             surfaces: HashMap::new(),
+            next_request: u64::MAX,
             memory: memory::Memory::default(),
             settings_change: 0,
-            privacy: None,
+            settings: None,
             data_dialog: None,
+            downloads: Vec::new(),
+            extension_closes: HashMap::new(),
+            pending_popups: HashMap::new(),
         }
     }
 
@@ -248,6 +312,13 @@ impl Engine {
         bytes.put(view);
         args(&mut bytes);
         self.send(bytes);
+    }
+
+    // Main window tabs use IDs from the low end.
+    fn request_id(&mut self) -> u64 {
+        self.next_request -= 1;
+
+        self.next_request
     }
 
     pub fn create(&self, request: u64, scale: f32) {
@@ -264,6 +335,54 @@ impl Engine {
         self.surfaces.entry(view).or_default();
         self.view(server::SET_PRESENTS_FROM_CPU_MEMORY, view, |b| b.put(true)); // CPU-accessible backing stores
         self.report_history(view);
+    }
+
+    // Extensions need a window placement for sender.tab.id to identify the view.
+    pub fn report_window(
+        &self,
+        views: &[Option<u64>],
+        active: usize,
+        size: [u32; 2],
+        focused: bool,
+    ) {
+        self.send_window_report(MAIN_WINDOW, views, active, size, focused, false);
+    }
+
+    pub fn report_popup(&self, key: u64, view: u64, size: [u32; 2], focused: bool, closing: bool) {
+        self.send_window_report(key, &[Some(view)], 0, size, focused, closing);
+    }
+
+    fn send_window_report(
+        &self,
+        key: u64,
+        views: &[Option<u64>],
+        active: usize,
+        size: [u32; 2],
+        focused: bool,
+        closing: bool,
+    ) {
+        let mut data = header(SERVER, server::WINDOW_DID_REPORT, 0);
+        data.put(key);
+        data.put(key != MAIN_WINDOW); // Only the main window has a tab strip.
+        data.put(0u8); // Normal state
+        data.put(focused);
+        data.put(closing);
+        data.put(0i32);
+        data.put(0i32);
+        data.put(size[0].max(1));
+        data.put(size[1].max(1));
+        data.put("");
+        data.put(views.len() as u32);
+        for view in views {
+            data.put(view.is_some());
+            if let Some(id) = view {
+                data.put(*id);
+            }
+        }
+        data.put(true);
+        data.put(active as u32);
+        data.extend([0, 0]); // No move, normal browsing
+        self.send(data);
     }
 
     pub fn close(&mut self, view: u64) {
@@ -314,6 +433,22 @@ impl Engine {
         });
     }
 
+    pub fn request_selected_text(&mut self, view: u64) -> u64 {
+        let request = self.request_id();
+        let mut data = header(SERVER, server::REQUEST_SELECTED_TEXT, request);
+        data.put(view);
+        self.send(data);
+
+        request
+    }
+
+    pub fn find(&self, view: u64, query: &str, match_case: bool) {
+        self.view(server::FIND_IN_PAGE, view, |b| {
+            wire::put_utf16(b, query);
+            b.put(u32::from(match_case));
+        });
+    }
+
     pub fn act(&self, view: u64, action: Action) {
         let id = match action {
             Action::Back | Action::Forward => server::TRAVERSE_THE_HISTORY_BY_DELTA,
@@ -322,6 +457,9 @@ impl Engine {
             Action::Cut => server::CUT_SELECTION,
             Action::Copy => server::COPY_SELECTION,
             Action::SelectAll => server::SELECT_ALL,
+            Action::FindNext => server::FIND_IN_PAGE_NEXT_MATCH,
+            Action::FindPrevious => server::FIND_IN_PAGE_PREVIOUS_MATCH,
+            Action::EndFind => server::FIND_IN_PAGE_END,
             Action::ZoomIn => server::ZOOM_IN,
             Action::ZoomOut => server::ZOOM_OUT,
             Action::ResetZoom => server::RESET_ZOOM,
@@ -339,6 +477,10 @@ impl Engine {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) -> Result<Option<Event>> {
+        if let Ok(form) = self.forms.try_recv() {
+            return Ok(Some(form));
+        }
+
         for _ in 0..256 {
             let packet = match self.rx.try_recv() {
                 Ok(packet) => packet?,
@@ -354,6 +496,10 @@ impl Engine {
         Ok(None)
     }
 
+    pub fn fill(&self, fill: logins::Fill) -> bool {
+        self.fills.try_send(fill).is_ok()
+    }
+
     fn handle(&mut self, packet: Packet, ctx: &egui::Context) -> Result<Option<Event>> {
         let mut r = Reader(&packet.bytes);
         let endpoint = r.u32()?;
@@ -362,9 +508,41 @@ impl Engine {
 
         if endpoint == SERVER && id == server::CREATE_VIEW_REPLY {
             let view = r.u64()?;
+            if let Some(popup) = self.pending_popups.remove(&request) {
+                return Ok(self.popup_created(request, view, popup));
+            }
+
             ensure!(view != 0, "Ladybird could not create the tab");
 
             return Ok(Some(Event::Created { request, view }));
+        }
+        if endpoint == SERVER && id == server::REQUEST_SELECTED_TEXT_REPLY {
+            return Ok(Some(Event::SelectedText(request, r.text()?)));
+        }
+        if endpoint == SERVER
+            && matches!(
+                id,
+                server::TAB_MENU_ITEMS_REPLY | server::EXTENSION_BUTTON_MENU_ITEMS_REPLY
+            )
+        {
+            let menus = Menu::list(&mut r)?;
+
+            return Ok(Some(Event::Extension(extensions::Event::MenuItems(
+                request, menus,
+            ))));
+        }
+        if endpoint == SERVER
+            && let Some((original, view)) = self.extension_closes.remove(&request)
+        {
+            if id == server::CONFIRM_EXTENSION_CLOSE_REPLY && r.u8()? != 0 {
+                return Ok(Some(Event::Extension(extensions::Event::Window(
+                    original,
+                    extensions::WindowRequest::Close(view),
+                ))));
+            }
+
+            self.answer_window(original, Err("The tab was not closed"));
+            return Ok(None);
         }
         if endpoint == SERVER {
             return self.memory_reply(id, request, r, !packet.handles.is_empty());
@@ -372,7 +550,33 @@ impl Engine {
         if endpoint != CLIENT {
             return Ok(None);
         }
-        if request != 0 && id != u32::MAX {
+        if (client::EXTENSION_SHORTCUTS_CHANGED..=client::CHOOSE_EXTENSION_TO_INSTALL).contains(&id)
+        {
+            return match self.extension_event(id, request, r, &packet.handles, ctx) {
+                Ok(event) => Ok(Some(Event::Extension(event))),
+                Err(err) => {
+                    if request != 0 {
+                        let mut reply = header(CLIENT, id + 1, request);
+                        reply.put(false);
+                        self.send(reply);
+                    }
+
+                    Ok(Some(Event::Notice(err.to_string())))
+                }
+            };
+        }
+        if id == u32::MAX && request != 0 {
+            return Ok(Some(Event::Extension(extensions::Event::Cancel(request))));
+        }
+        if id == client::WINDOW_REQUEST {
+            return self.window_request(request, r, ctx.pixels_per_point());
+        }
+        if id == client::REQUEST_CONFIRM
+            && let Ok(prompt) = extensions::Prompt::removal(request, Reader(r.0))
+        {
+            return Ok(Some(Event::Extension(extensions::Event::Prompt(prompt))));
+        }
+        if request != 0 {
             if id == client::REQUEST_SELECT_DROPDOWN
                 && let Some(view) = self.data_dialog
                 && r.u64()? == view
@@ -408,22 +612,28 @@ impl Engine {
         }
 
         match id {
+            client::DOWNLOAD_ADDED | client::DOWNLOAD_UPDATED | client::DOWNLOAD_REMOVED => {
+                return self.download_event(id, r).or_else(|err| {
+                    let message = format!("Could not read download status. {err}");
+
+                    Ok(Some(Event::Notice(message)))
+                });
+            }
             client::APP_OPEN_URL_IN_NEW_TAB
             | client::APP_OPEN_URL_IN_NEW_WINDOW
             | client::APP_OPEN_NAVIGATION_IN_NEW_TAB
             | client::APP_OPEN_NAVIGATION_IN_NEW_WINDOW => {
                 let url = r.text()?;
-                let mut activate = true;
+                let activate = matches!(
+                    id,
+                    client::APP_OPEN_URL_IN_NEW_WINDOW | client::APP_OPEN_NAVIGATION_IN_NEW_WINDOW
+                );
                 let mut navigation = None;
-                if r.u8()? == 0 {
-                    if id == client::APP_OPEN_URL_IN_NEW_TAB {
-                        activate = r.u32()? == 0;
-                    } else if id >= client::APP_OPEN_NAVIGATION_IN_NEW_TAB && r.u8()? == 0 {
-                        r.take(1)?; // History handling
-                        if r.u8()? == 0 {
-                            r.take(8)?; // Referrer policy and user involvement
-                            navigation = Some(r.utf16()?);
-                        }
+                if id >= client::APP_OPEN_NAVIGATION_IN_NEW_TAB && r.u8()? == 0 && r.u8()? == 0 {
+                    r.take(1)?; // History handling
+                    if r.u8()? == 0 {
+                        r.take(8)?; // Referrer policy and user involvement
+                        navigation = Some(r.utf16()?);
                     }
                 }
 
@@ -461,6 +671,20 @@ impl Engine {
 
         let view = r.u64()?;
         let event = match id {
+            client::REQUEST_CONTEXT_MENU => {
+                let request = r.u64()?;
+                let Ok(menu) = ContextMenu::read(view, request, r) else {
+                    self.hide_extension_menu(view, request);
+                    return Ok(None);
+                };
+
+                Event::Extension(extensions::Event::ContextMenu(menu))
+            }
+            client::REFRESH_EXTENSION_MENU => Event::Extension(extensions::Event::RefreshMenu(
+                view,
+                r.u64()?,
+                Menu::read(&mut r)?,
+            )),
             client::FAVICON_CHANGE => {
                 // Keep the current icon if a replacement fails to decode.
                 let Ok(image) = surface::favicon(&mut r, &packet.handles) else {
@@ -540,6 +764,12 @@ impl Engine {
             client::TITLE_CHANGE => Event::Title(view, r.utf16()?),
             client::URL_CHANGE => Event::Url(view, r.text()?),
             client::LOADING_STATE_CHANGE => Event::Loading(view, r.u8()? != 0),
+            client::FIND_IN_PAGE => {
+                let index = r.u64()?;
+                let total = if r.u8()? != 0 { Some(r.u64()?) } else { None };
+
+                Event::Find(view, index, total)
+            }
             client::CURSOR_CHANGE if r.u8()? == 0 => Event::Cursor(
                 view,
                 match r.u32()? {

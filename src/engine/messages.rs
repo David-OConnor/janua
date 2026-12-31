@@ -8,6 +8,8 @@ pub mod server {
     pub const CREATE_VIEW: u32 = 3;
     pub const CREATE_VIEW_REPLY: u32 = 4;
     pub const UI_DID_START: u32 = 7;
+    pub const CONFIRM_EXTENSION_CLOSE: u32 = 42;
+    pub const CONFIRM_EXTENSION_CLOSE_REPLY: u32 = 43;
     pub const SESSION_HISTORY_SNAPSHOT: u32 = 46;
     pub const SESSION_HISTORY_SNAPSHOT_REPLY: u32 = 47;
     pub const RESTORE_SESSION_HISTORY: u32 = 48;
@@ -19,8 +21,26 @@ pub mod server {
     pub const FORGET_DISCARDED_STATE: u32 = 57;
     pub const LOAD_HELD_NAVIGATION: u32 = 68;
     pub const TRAVERSE_THE_HISTORY_BY_DELTA: u32 = 70;
+    pub const TAB_MENU_ITEMS: u32 = 84;
+    pub const TAB_MENU_ITEMS_REPLY: u32 = 85;
+    pub const CLICK_EXTENSION_MENU_ITEM: u32 = 86;
+    pub const HIDE_EXTENSION_MENU: u32 = 87;
     pub const SET_REPORTS_SESSION_HISTORY: u32 = 89;
+    pub const REQUEST_SELECTED_TEXT: u32 = 97;
+    pub const REQUEST_SELECTED_TEXT_REPLY: u32 = 98;
     pub const PREPARE_FOR_IMMEDIATE_CLOSE: u32 = 105;
+    pub const EXTENSION_SIDEBAR_OPENED: u32 = 110;
+    pub const EXTENSION_COMMAND_ACTIVATED: u32 = 111;
+    pub const EXTENSION_ACTION_CLICKED: u32 = 112;
+    pub const EXTENSION_BUTTON_MENU_ITEMS: u32 = 113;
+    pub const EXTENSION_BUTTON_MENU_ITEMS_REPLY: u32 = 114;
+    pub const OPEN_EXTENSION_OPTIONS_PAGE: u32 = 115;
+    pub const SET_EXTENSION_PINNED: u32 = 116;
+    pub const EXTENSION_POPUP_DID_SHOW: u32 = 117;
+    pub const EXTENSION_POPUP_DISMISSED: u32 = 118;
+    pub const INSTALL_EXTENSION_FROM_FILE: u32 = 119;
+    pub const PRUNE_INACTIVE_DOWNLOADS: u32 = 140;
+    pub const WINDOW_DID_REPORT: u32 = 144;
     pub const UPDATE_SETTINGS: u32 = 148;
     pub const DESTROY_VIEW: u32 = 150;
     pub const SET_VIEWPORT: u32 = 151;
@@ -28,7 +48,9 @@ pub mod server {
     pub const ENQUEUE_KEY_EVENT: u32 = 157;
     pub const ENQUEUE_MOUSE_EVENT: u32 = 158;
     pub const LOAD: u32 = 161;
+    pub const FIND_IN_PAGE: u32 = 164;
     pub const SET_SYSTEM_VISIBILITY_STATE: u32 = 167;
+    pub const ALLOW_SCRIPTS_TO_CLOSE: u32 = 168;
     pub const SET_PINNED: u32 = 169;
     pub const SET_CURRENT_TAB_OF_WINDOW: u32 = 170;
     pub const SET_PRESENTS_FROM_CPU_MEMORY: u32 = 171;
@@ -41,6 +63,9 @@ pub mod server {
     pub const ZOOM_IN: u32 = 199;
     pub const ZOOM_OUT: u32 = 200;
     pub const RESET_ZOOM: u32 = 201;
+    pub const FIND_IN_PAGE_NEXT_MATCH: u32 = 206;
+    pub const FIND_IN_PAGE_PREVIOUS_MATCH: u32 = 207;
+    pub const FIND_IN_PAGE_END: u32 = 208;
     pub const SET_MARKED_TEXT_FROM_INPUT_METHOD: u32 = 218;
     pub const COMMIT_TEXT_FROM_INPUT_METHOD: u32 = 219;
     pub const DENY_FULLSCREEN_WINDOW: u32 = 225;
@@ -48,6 +73,22 @@ pub mod server {
 
 // HubClient.ipc
 pub mod client {
+    pub const EXTENSION_SHORTCUTS_CHANGED: u32 = 9;
+    pub const EXTENSION_ACTIONS_CHANGED: u32 = 10;
+    pub const EXTENSION_SIDEBAR_OPEN: u32 = 11;
+    pub const EXTENSION_SIDEBAR_VISIBILITY: u32 = 12;
+    pub const EXTENSION_SIDEBAR_CLOSE: u32 = 13;
+    pub const EXTENSION_POPUP_OPEN: u32 = 14;
+    pub const EXTENSION_POPUP_RESIZE: u32 = 15;
+    pub const EXTENSION_POPUP_SHOW: u32 = 16;
+    pub const EXTENSION_POPUP_CLOSE: u32 = 17;
+    pub const EXTENSION_INSTALL_PROMPT: u32 = 18;
+    pub const EXTENSION_PERMISSION_PROMPT: u32 = 20;
+    pub const EXTENSION_NOTICE: u32 = 22;
+    pub const CHOOSE_EXTENSION_TO_INSTALL: u32 = 23;
+    pub const DOWNLOAD_ADDED: u32 = 71;
+    pub const DOWNLOAD_UPDATED: u32 = 72;
+    pub const DOWNLOAD_REMOVED: u32 = 73;
     pub const APP_OPEN_URL_IN_NEW_TAB: u32 = 74;
     pub const APP_OPEN_URL_IN_NEW_WINDOW: u32 = 75;
     pub const APP_OPEN_NAVIGATION_IN_NEW_TAB: u32 = 76;
@@ -56,11 +97,13 @@ pub mod client {
     pub const APP_INSERT_CLIPBOARD_ITEM: u32 = 79;
     pub const APP_DID_CLEAR_HISTORY_SINCE: u32 = 81;
     pub const APP_OPEN_VIEW_IN_NEW_TAB: u32 = 87;
+    pub const WINDOW_REQUEST: u32 = 88;
     pub const APP_DISPLAY_ERROR_DIALOG: u32 = 100;
     pub const APP_READ_CLIPBOARD_TEXT: u32 = 105;
     pub const APP_READ_CLIPBOARD_ITEM: u32 = 107;
     pub const SETTINGS_CHANGED: u32 = 112;
     pub const REFRESH_EXTENSION_MENU: u32 = 117;
+    pub const REQUEST_CONTEXT_MENU: u32 = 118;
     pub const FAVICON_CHANGE: u32 = 123;
     pub const REQUEST_BEFORE_UNLOAD: u32 = 124;
     pub const REQUEST_EXTERNAL_URL_CONFIRMATION: u32 = 126;
@@ -96,6 +139,7 @@ pub mod client {
     pub const REQUEST_DISPLAY_CAPTURE_CHOICE: u32 = 208;
     pub const REQUEST_PASTE_CONFIRMATION: u32 = 210;
     pub const REQUEST_SELECT_DROPDOWN: u32 = 216;
+    pub const FIND_IN_PAGE: u32 = 220;
     pub const CRASH_OVERLAY_STATE_CHANGE: u32 = 224;
     pub const COMPOSITOR_LAYERS_CHANGE: u32 = 227;
 }

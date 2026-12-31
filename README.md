@@ -7,8 +7,10 @@ Built on top of LibWebView, LibWeb, and LibJS, with a custom GUI. Our UI and men
 
 ## Goals
 - Fast and responsive
+- Small memory footprint and executable size
 - User-first; puts user priorities over that of website developers
-- Easy-to-use UI
+- Easy-to-use UI with a well-chosen set of features
+- Powerful bookmark management
 
 
 ## Installation
@@ -22,16 +24,29 @@ Built on top of LibWebView, LibWeb, and LibJS, with a custom GUI. Our UI and men
 
 ### Linux distros we don't provide a binary for
 
-Compile from source by [downloading and installing Rust](https://www.rust-lang.org/tools/install), then running `cargo build --release` from a CLI in the project directory.
+Compile from source; see the *Compiling* section below.
+
+
+
+## Functionality
+- Bookmarks
+- Password management / automatically save and fill out
+- Extensions: Ones compatible with Chrome, Firefox, and Ladybird work here
+- Search engine integration
+- Tabs
+
+
+## Not included
+- Developer tools
 
 
 ## UI departures from Ladybird
 
 ### Bookmarks
-Bookmark bar icons display reliably, and without pre-loading each page.
+Bookmark bar icons display reliably after an import, and without pre-loading each page. They periodically synchronize, handling cases where the upstream icon changes.
 
 ### Password management
-Janua includes a Firefox-like username/password management system.
+Janua includes a Firefox-like / Chrome-like username and password management system.
 
 ### Plugins
 
@@ -40,6 +55,9 @@ Janua includes a Firefox-like username/password management system.
 ### Sync
 
 ### User overrides for style sheets
+
+### Load extensions from a manifest.json
+
 
 
 ## Compiling

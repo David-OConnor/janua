@@ -88,7 +88,7 @@ fn section(bytes: &[u8]) -> Result<Attachment> {
     Ok(file)
 }
 
-fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
+pub(super) fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
@@ -96,13 +96,13 @@ fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-struct Pipe {
+pub(super) struct Pipe {
     file: Arc<OwnedHandle>,
     event: OwnedHandle,
 }
 
 impl Pipe {
-    fn new(file: Arc<OwnedHandle>) -> io::Result<Self> {
+    pub(super) fn new(file: Arc<OwnedHandle>) -> io::Result<Self> {
         let event = owned(unsafe { CreateEventW(null(), 1, 0, null()) })?;
 
         Ok(Self { file, event })
@@ -148,7 +148,7 @@ impl Pipe {
     }
 
     // Each direction has a dedicated thread and event. Always complete pending I/O before returning.
-    fn transfer(
+    pub(super) fn transfer(
         &mut self,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {

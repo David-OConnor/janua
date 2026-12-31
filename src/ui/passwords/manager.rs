@@ -9,7 +9,7 @@ use eframe::egui::{
 use zeroize::Zeroizing;
 
 use super::{BLUE, Copied, INK, Icon, LINE, MUTED, Transfer, button, field, icons, input, primary};
-use crate::passwords::{Entry, Login, Vault, generate};
+use crate::passwords::{Entry, Login, Vault, generate, primary_password_hint};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Sort {
@@ -48,7 +48,7 @@ pub(super) struct Manager {
     pub(super) reveal: bool,
     pub(super) error: Option<String>,
     message: Option<(Instant, String)>,
-    logins: Vec<Login>,
+    pub(super) logins: Vec<Login>,
     filtered: Vec<usize>,
     sort: Sort,
     query: String,
@@ -124,6 +124,38 @@ impl Manager {
             .or_else(|| self.filtered.first().copied());
 
         self.select(index)
+    }
+
+    pub(super) fn mark_used(&mut self, id: i64) -> Result<()> {
+        self.vault.mark_used(id)?;
+        if let Some(login) = self.logins.iter_mut().find(|login| login.id == id) {
+            login.last_used = Some(Local::now().timestamp());
+        }
+
+        if self.sort == Sort::Used {
+            self.filter();
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn refresh_site_login(&mut self, id: i64) -> Result<()> {
+        if matches!(self.panel, Panel::Details) {
+            self.query.clear();
+
+            return self.reload(Some(id));
+        }
+
+        // Keep any open editor and its selection intact.
+        let selected = self.selected.map(|i| self.logins[i].id);
+        self.logins = self.vault.list()?;
+        self.selected = self
+            .logins
+            .iter()
+            .position(|login| Some(login.id) == selected);
+        self.filter();
+
+        Ok(())
     }
 
     fn select(&mut self, index: Option<usize>) -> Result<()> {
@@ -272,6 +304,8 @@ impl Manager {
     fn status(&self, ui: &mut Ui) {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if matches!(self.panel, Panel::ChangeKey) {
+            ui.colored_label(MUTED, primary_password_hint());
         } else if let Some((when, message)) = &self.message {
             let duration = std::time::Duration::from_secs(4).saturating_sub(when.elapsed());
             if !duration.is_zero() {
@@ -483,11 +517,7 @@ impl Manager {
             .inner;
         if copy {
             self.copy_password()?;
-            self.vault.mark_used(id)?;
-            self.logins[index].last_used = Some(Local::now().timestamp());
-            if self.sort == Sort::Used {
-                self.filter();
-            }
+            self.mark_used(id)?;
         }
 
         if !self.entry.notes.is_empty() {
@@ -585,10 +615,14 @@ impl Manager {
             "Restore"
         } else {
             ui.heading("Change primary password");
-            ui.label("Use at least 12 characters. Existing backups keep their original password.");
-            field(ui, "Current primary password", &mut self.current, true);
-            field(ui, "New primary password", &mut self.new_key, true);
-            field(ui, "Confirm new password", &mut self.confirm, true);
+            ui.label("Existing backups keep their original password.");
+            let current = field(ui, "Current primary password", &mut self.current, true);
+            let new = field(ui, "New primary password", &mut self.new_key, true);
+            let confirm = field(ui, "Confirm new password", &mut self.confirm, true);
+
+            if current.changed() || new.changed() || confirm.changed() {
+                self.error = None;
+            }
 
             "Change password"
         };
@@ -646,7 +680,7 @@ fn password_field(ui: &mut Ui, value: &mut String, reveal: bool) {
     input(ui, edit);
 }
 
-fn eye(ui: &mut Ui, revealed: &mut bool) {
+pub(super) fn eye(ui: &mut Ui, revealed: &mut bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
     let hint = if *revealed {
         "Hide password"

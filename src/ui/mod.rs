@@ -1,5 +1,8 @@
 mod bookmarks;
 mod chrome;
+mod downloads;
+mod extensions;
+mod find;
 mod icons;
 mod menu;
 mod passwords;
@@ -24,6 +27,7 @@ use crate::{
 };
 
 const SETTINGS: &str = "about:settings";
+const EXTENSIONS: &str = "about:extensions";
 
 #[derive(Default)]
 struct Tab {
@@ -42,6 +46,8 @@ struct Tab {
     hover: String,
     favicon: Option<Favicon>,
     pending_bookmark: Option<String>,
+    login: Option<passwords::LoginForm>,
+    find: find::FindBar,
     cursor: CursorIcon,
 }
 
@@ -55,6 +61,10 @@ impl Tab {
     }
 
     fn saved_address(&self) -> Option<String> {
+        if self.url == EXTENSIONS {
+            return Some(EXTENSIONS.into());
+        }
+
         if self.is_settings() {
             return Some(SETTINGS.into());
         }
@@ -95,11 +105,13 @@ pub struct Browser {
     input: Input,
     address: String,
     focus_address: bool,
+    focus_find: bool,
     reveal_tab: bool,
     tab_strip_state: (f32, u64),
     tabs_changed: bool,
     preferences: Store<Preferences>,
     settings: settings::SettingsUi,
+    extensions: extensions::Extensions,
     passwords: passwords::PasswordUi,
     bookmarks: Store<Bookmarks>,
     bookmark_ui: bookmarks::BookmarkUi,
@@ -127,11 +139,13 @@ impl Browser {
             input: Input::default(),
             address: String::new(),
             focus_address: true,
+            focus_find: false,
             reveal_tab: false,
             tab_strip_state: (0., 0),
             tabs_changed: false,
             preferences,
             settings: Default::default(),
+            extensions: Default::default(),
             bookmarks,
             bookmark_ui: Default::default(),
             error: error.or(prefs_error),
@@ -152,7 +166,7 @@ impl Browser {
         browser.pinned = prefs.pinned_tabs.len();
         for address in addresses {
             let i = browser.add_tab(false);
-            browser.tabs[i].url = if address == SETTINGS {
+            browser.tabs[i].url = if matches!(address.as_str(), SETTINGS | EXTENSIONS) {
                 address
             } else {
                 saved_url(&address).unwrap_or_default()
@@ -162,6 +176,7 @@ impl Browser {
         if let Some(text) = url {
             if !text.trim().eq_ignore_ascii_case(SETTINGS)
                 && !text.trim().eq_ignore_ascii_case(CLEAR_DATA)
+                && !text.trim().eq_ignore_ascii_case(EXTENSIONS)
             {
                 browser.add_tab(true);
             }
@@ -173,7 +188,13 @@ impl Browser {
             browser.select(selected.min(browser.tabs.len() - 1));
         }
 
-        if keep_spare {
+        if keep_spare
+            || !browser.preferences.data.developer_extensions.is_empty()
+            || browser
+                .profile
+                .join("Web/data/Extensions/InstalledExtensions.json")
+                .is_file()
+        {
             browser.engine(ctx);
         }
 
@@ -191,6 +212,11 @@ impl Browser {
     }
 
     fn select(&mut self, index: usize) {
+        self.extensions.focus_page();
+        if self.active != index {
+            self.passwords.dismiss_site();
+        }
+
         self.tabs_changed |= self.active != index;
         self.active = index;
         self.tabs[index].hover.clear();
@@ -227,9 +253,6 @@ impl Browser {
     fn close(&mut self, index: usize) {
         self.tabs_changed = true;
         let tab = self.tabs.remove(index);
-        if tab.is_settings() {
-            self.passwords.lock();
-        }
 
         if let Some(url) = tab.saved_address() {
             if self.closed.len() == 20 {
@@ -262,14 +285,16 @@ impl Browser {
         if let Some(engine) = &mut self.engine {
             engine.close(view);
         }
+
         if self.shown == Some(view) {
+            self.passwords.dismiss_site();
             self.shown = None;
         }
     }
 
     fn reopen(&mut self, ctx: &Context) {
         if let Some((url, _)) = self.closed.pop() {
-            if url != SETTINGS {
+            if !matches!(url.as_str(), SETTINGS | EXTENSIONS) {
                 self.add_tab(true);
             }
 
@@ -364,7 +389,27 @@ impl Browser {
         self.settings.show_passwords();
     }
 
+    fn open_extensions(&mut self, ctx: &Context) {
+        self.save_new_tab_url();
+        if let Some(index) = self.tabs.iter().position(|tab| tab.url == EXTENSIONS) {
+            self.select(index);
+            if self.tabs[index].crashed {
+                self.open(ctx, index, EXTENSIONS.into(), None);
+            }
+
+            return;
+        }
+
+        let index = self.add_tab(true);
+        self.open(ctx, index, EXTENSIONS.into(), None);
+    }
+
     fn navigate(&mut self, ctx: &Context, text: &str) {
+        if text.trim().eq_ignore_ascii_case(EXTENSIONS) {
+            self.open_extensions(ctx);
+            return;
+        }
+
         if text.trim().eq_ignore_ascii_case(CLEAR_DATA) {
             self.clear_data_settings(ctx);
             return;
@@ -375,26 +420,40 @@ impl Browser {
             return;
         }
 
-        match destination(text, Some(&self.preferences.data.search)) {
-            Ok(url) => {
-                self.error = None;
-                let current = &self.tabs[self.active].url;
-                if self.active < self.pinned && !current.is_empty() && !same_site(current, &url) {
-                    self.add_tab(true);
-                }
+        self.navigate_url(ctx, text, false);
+    }
 
-                self.open(ctx, self.active, url, None);
-            }
+    fn navigate_url(&mut self, ctx: &Context, text: &str, background: bool) -> Option<usize> {
+        let url = match destination(text, Some(&self.preferences.data.search)) {
+            Ok(url) => url,
             Err(err) => {
                 self.error = Some(err.to_string());
-                self.focus_address = true;
+                self.focus_address |= !background;
+                return None;
             }
-        }
+        };
+
+        self.error = None;
+        let current = &self.tabs[self.active].url;
+        let index = if background {
+            self.add_tab(false)
+        } else if self.active < self.pinned && !current.is_empty() && !same_site(current, &url) {
+            self.add_tab(true)
+        } else {
+            self.active
+        };
+        self.open(ctx, index, url, None);
+
+        Some(index)
     }
 
     fn engine(&mut self, ctx: &Context) -> &mut Engine {
         self.engine.get_or_insert_with(|| {
-            let mut engine = Engine::start(ctx.clone(), self.profile.join("Web"));
+            let mut engine = Engine::start(
+                ctx.clone(),
+                self.profile.join("Web"),
+                &self.preferences.data.developer_extensions,
+            );
             engine.set_settings(&self.preferences.data);
 
             engine
@@ -406,23 +465,19 @@ impl Browser {
         if tab.view.is_some()
             || tab.requested
             || tab.crashed
-            || tab.url.is_empty()
+            || (tab.url.is_empty() && !self.extensions.needs_tab())
             || tab.is_local_settings()
         {
             return;
         }
 
         let id = tab.id;
-        tab.loading = true;
+        tab.loading = !tab.url.is_empty();
         tab.requested = true;
         self.engine(ctx).create(id, ctx.pixels_per_point());
     }
 
     fn open(&mut self, ctx: &Context, index: usize, url: String, navigation: Option<String>) {
-        if self.tabs[index].is_settings() {
-            self.passwords.lock();
-        }
-
         if self.tabs[index].url == CLEAR_DATA && self.tabs[index].view.is_some() {
             self.close_data_dialog(index);
         }
@@ -520,20 +575,28 @@ impl Browser {
                     return;
                 };
 
-                let tab = &mut self.tabs[i];
-                tab.view = Some(view);
-                tab.requested = false;
+                self.tabs[i].view = Some(view);
+                self.tabs[i].requested = false;
                 engine.attach(view);
                 engine.pin(view, i < self.pinned);
+                let views: Vec<_> = self.tabs.iter().map(|tab| tab.view).collect();
+                engine.report_window(
+                    &views,
+                    self.active,
+                    self.viewport.0,
+                    ctx.input(|i| i.focused),
+                );
+
                 if i != self.active {
                     engine.show(view, false);
                 }
 
+                let tab = &mut self.tabs[i];
                 if let Some(discarded) = tab.discarded.take() {
                     engine.restore(view, discarded);
                 } else if tab.url == CLEAR_DATA {
                     engine.open_data_dialog(view);
-                } else {
+                } else if !tab.url.is_empty() {
                     engine.load(view, &tab.url, tab.navigation.take().as_deref());
                 }
             }
@@ -549,17 +612,26 @@ impl Browser {
                 }
             }
             Event::Adopt(view) if self.by_view(view).is_none() => {
-                let index = self.add_tab(true);
-                self.focus_address = false;
+                let index = self.add_tab(false);
                 self.tabs[index].view = Some(view);
-                self.engine.as_mut().unwrap().attach(view);
+                let engine = self.engine.as_mut().unwrap();
+                engine.attach(view);
+                engine.show(view, false);
             }
             Event::Adopt(_) => {}
-            Event::Notice(message) => self.error = Some(message),
-            Event::Close(view) => {
-                if let Some(i) = self.by_view(view) {
-                    self.close(i);
+            Event::Extension(event) => self.extension_event(ctx, event),
+            Event::Form(form) => {
+                if let Some(i) = self.by_view(form.view)
+                    && !self.tabs[i].crashed
+                {
+                    self.passwords
+                        .site_event(form, &mut self.tabs[i], i == self.active);
                 }
+            }
+            Event::Notice(message) => self.error = Some(message),
+            Event::DownloadStarted => Popup::open_id(ctx, downloads::popup_id()),
+            Event::Close(view) => {
+                self.remove_view(view);
             }
             Event::Discard(view, generation) => {
                 let eligible = self.can_discard(view).is_some();
@@ -579,6 +651,9 @@ impl Browser {
                 let tab = &mut self.tabs[i];
                 tab.discarded = Some(discarded);
                 tab.view = None;
+                tab.login = None;
+                tab.find = Default::default();
+                self.tabs_changed = true;
                 self.close_view(view);
             }
             Event::RestoreFailed(view) => {
@@ -590,9 +665,7 @@ impl Browser {
                 }
             }
             Event::Activate(view) => {
-                if let Some(i) = self.by_view(view) {
-                    self.select(i);
-                }
+                self.activate_view(ctx, view);
             }
             Event::Url(view, url) => {
                 if let Some(i) = self.by_view(view) {
@@ -615,6 +688,8 @@ impl Browser {
 
                     self.tabs_changed |= tab.url != url;
                     tab.url = url;
+                } else {
+                    self.extensions.window_url(view, &url);
                 }
             }
             Event::Title(view, title) => {
@@ -651,12 +726,26 @@ impl Browser {
             }
             Event::Loading(view, loading) => {
                 if let Some(i) = self.by_view(view) {
-                    self.tabs[i].loading = loading;
+                    let tab = &mut self.tabs[i];
+                    tab.loading = loading;
+                    if !loading && tab.find.open && !tab.find.query.is_empty() {
+                        tab.search(self.engine.as_ref());
+                    }
                 }
             }
+            Event::Find(view, index, total) => {
+                if let Some(i) = self.by_view(view)
+                    && !self.tabs[i].find.query.is_empty()
+                {
+                    self.tabs[i].find.result = total.map(|count| (index, count));
+                }
+            }
+            Event::SelectedText(request, text) => self.find_selection(ctx, request, text),
             Event::Cursor(view, cursor) => {
                 if let Some(i) = self.by_view(view) {
                     self.tabs[i].cursor = cursor;
+                } else {
+                    self.extensions.cursor(view, cursor);
                 }
             }
             Event::Favicon(view, favicon) => {
@@ -679,13 +768,22 @@ impl Browser {
                     }
 
                     self.tabs[i].crashed = crashed;
+                    if crashed {
+                        self.tabs[i].login = None;
+                        self.tabs[i].find = Default::default();
+                    }
+                } else if crashed && self.remove_view(view).is_some() {
+                    self.error = Some("The extension popup stopped.".into());
                 }
             }
         }
     }
 
     fn blocked(&self, ctx: &Context) -> bool {
-        self.bookmark_ui.is_open() || self.settings.time_range.is_some() || Popup::is_any_open(ctx)
+        self.bookmark_ui.is_open()
+            || self.extensions.blocked()
+            || self.settings.time_range.is_some()
+            || Popup::is_any_open(ctx)
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
@@ -695,7 +793,25 @@ impl Browser {
 
         let take = |m, key| ctx.input_mut(|i| i.consume_key(m, key));
         let ctrl = |key| take(Modifiers::COMMAND, key);
-        if ctrl(Key::Comma) {
+
+        if ctrl(Key::F) {
+            self.focus_find = true;
+        } else if ctrl(Key::J) {
+            Popup::open_id(ctx, downloads::popup_id());
+        } else if take(Modifiers::SHIFT, Key::F3)
+            || take(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+        {
+            self.find_again(ctx, Action::FindPrevious);
+        } else if take(Modifiers::NONE, Key::F3) || ctrl(Key::G) {
+            self.find_again(ctx, Action::FindNext);
+        } else if self.tabs[self.active].find.open
+            && !self.passwords.has_site_prompt()
+            && take(Modifiers::NONE, Key::Escape)
+        {
+            if !ctx.memory(|m| m.had_focus_last_frame(Self::address_id())) {
+                self.close_find(ctx);
+            }
+        } else if ctrl(Key::Comma) {
             self.open_settings();
         } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::Delete) {
             self.clear_data_settings(ctx);
@@ -731,11 +847,20 @@ impl Browser {
             self.act(ctx, Action::ZoomOut);
         } else if ctrl(Key::Num0) {
             self.act(ctx, Action::ResetZoom);
+        } else if !ctx.egui_wants_keyboard_input()
+            && !self.passwords.has_site_prompt()
+            && let (Some(engine), Some(view)) = (&self.engine, self.tabs[self.active].view)
+        {
+            self.extensions.shortcut(ctx, engine, view);
         }
     }
 }
 
 impl eframe::App for Browser {
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.passwords.tick(
             ctx,
@@ -752,13 +877,17 @@ impl eframe::App for Browser {
                 Ok(None) => return,
                 Err(err) => {
                     self.error = Some(format!("{err:#}"));
+                    self.passwords.dismiss_site();
                     self.engine = None;
                     self.settings.time_range = None;
+                    self.extensions = Default::default();
                     self.shown = None;
                     for tab in &mut self.tabs {
                         tab.crashed |= tab.view.is_some() || tab.requested;
                         tab.discarded = None;
                         tab.view = None;
+                        tab.login = None;
+                        tab.find = Default::default();
                         tab.requested = false;
                         tab.loading = false;
                     }
@@ -778,20 +907,66 @@ impl eframe::App for Browser {
         let first_pass = ctx.current_pass_index() == 0;
         if first_pass {
             self.shortcuts(&ctx);
+
+            // Handle menu requests after the click that would take focus away.
+            if std::mem::take(&mut self.focus_find) {
+                self.open_find(&ctx);
+            }
         }
 
         ui.spacing_mut().item_spacing.y = 0.;
         let blocked = self.blocked(&ctx);
-        let editing = ctx.memory(|m| m.has_focus(Self::address_id()));
+        let editing = self.editing_chrome(&ctx);
         let title_bar = self.chrome(ui);
         let resizing = window::title_bar(ui, frame, title_bar);
+        self.find_bar(ui);
 
         self.wake(&ctx, self.active);
-        self.page(ui, first_pass && !blocked && !resizing, !editing);
+        let tab = &self.tabs[self.active];
+        let focus_changed = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, eframe::egui::Event::WindowFocused(_)))
+        });
+        if let Some(engine) = &self.engine
+            && (self.tabs_changed || self.shown != tab.view || focus_changed)
+        {
+            let views: Vec<_> = self.tabs.iter().map(|tab| tab.view).collect();
+            engine.report_window(
+                &views,
+                self.active,
+                self.viewport.0,
+                ctx.input(|i| i.focused),
+            );
+        }
+
+        let page = self.extensions.page_rect(ui.available_rect_before_wrap());
+        let mut content = ui.new_child(eframe::egui::UiBuilder::new().max_rect(page));
+        content.set_clip_rect(page);
+        let mut forward = first_pass && !blocked && !resizing;
+        if let Some(engine) = &self.engine
+            && tab.view.is_some()
+            && !tab.crashed
+            && !blocked
+        {
+            forward &= !self
+                .passwords
+                .site_prompt(&content, engine, &mut self.tabs[self.active]);
+        } else {
+            self.passwords.dismiss_site();
+        }
+
+        let page_keys = !editing && self.passwords.page_keyboard(&ctx);
+        self.extension_sidebar(ui, page, forward, page_keys);
+        self.page(&mut content, forward, page_keys);
+        self.extension_popup(ui, page_keys);
+        self.extension_windows(&ctx);
+        self.extension_context_menu(ui, page);
         self.time_range_menu(ui);
         self.bookmark_dialogs(ui);
         self.bookmark_file_dialog(frame);
         self.passwords.file_dialog(frame);
+        self.extension_dialogs(&ctx, frame);
 
         if self.tabs_changed {
             self.save_tabs(self.preferences.data.session.is_some());

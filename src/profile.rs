@@ -41,6 +41,13 @@ pub struct Session {
     pub active: usize,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub struct DeveloperExtension {
+    pub folder: PathBuf,
+    pub name: String,
+    pub id: Option<String>,
+}
+
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -52,6 +59,8 @@ pub struct Preferences {
     pub browsing: BrowsingSettings,
     pub search: SearchSettings,
     pub memory: MemorySettings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub developer_extensions: Vec<DeveloperExtension>,
 }
 
 pub struct Store<T> {
