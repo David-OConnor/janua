@@ -166,9 +166,13 @@ impl Browser {
         }
     }
 
-    pub(in crate::ui) fn extension_manager(&mut self, ui: &mut Ui, forward: bool, page_keys: bool) {
-        let height = ui.available_height();
-        let height = (height - 300.).clamp(height * 0.55, height * 0.72);
+    pub(in crate::ui) fn extension_manager(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        forward: bool,
+        page_keys: bool,
+    ) {
         let (rect, hit) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         ui.painter()

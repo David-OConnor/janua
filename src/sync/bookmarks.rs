@@ -17,15 +17,27 @@ enum Kind {
     Separator,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Row {
     id: String,
     parent: String,
     kind: Kind,
     title: String,
     url: String,
-    #[serde(flatten)]
+    // Carry local dates through merges, including when match_imports changes an ID.
+    #[serde(skip)]
     dates: Dates,
+}
+
+impl PartialEq for Row {
+    fn eq(&self, other: &Self) -> bool {
+        // Only fields in the v1 payload count as edits.
+        self.id == other.id
+            && self.parent == other.parent
+            && self.kind == other.kind
+            && self.title == other.title
+            && self.url == other.url
+    }
 }
 
 pub fn capture(store: &mut Store<Bookmarks>) -> Result<Vec<Row>> {
@@ -225,8 +237,7 @@ pub fn merge(base: &[Row], mut local: Vec<Row>, remote: &[Row]) -> Bookmarks {
     }
     for row in &local {
         if let Some(target) = merged.get_mut(row.id.as_str()) {
-            target.dates.added = target.dates.added.or(row.dates.added);
-            target.dates.modified = target.dates.modified.max(row.dates.modified);
+            target.dates = row.dates;
         }
 
         let Some(&old) = before.get(row.id.as_str()) else {
@@ -288,4 +299,45 @@ pub fn merge(base: &[Row], mut local: Vec<Row>, remote: &[Row]) -> Bookmarks {
     }
 
     Bookmarks { bar, menu }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn v1_bookmarks_keep_dates_local_across_merges() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut store, _) = Store::<Bookmarks>::open(dir.path().join("bookmarks.json"));
+        let dates = Dates::now();
+        store.data.bar.push(Item::Link(Bookmark {
+            id: "local".into(),
+            name: "Example".into(),
+            url: "https://example.org/".into(),
+            dates,
+            ..Default::default()
+        }));
+
+        let local = capture(&mut store)?;
+        let mut data = serde_json::to_value(&local)?;
+        assert_eq!(
+            data,
+            json!([{
+                "id": "local", "parent": "bar", "kind": "link", "title": "Example",
+                "url": "https://example.org/"
+            }])
+        );
+
+        // The same bookmark was imported independently on another computer.
+        data[0]["id"] = json!("remote");
+        let remote: Vec<Row> = serde_json::from_value(data)?;
+        store.data = merge(&[], local, &remote);
+        assert!(store.data.bar[0].dates() == dates);
+        assert!(capture(&mut store)? == remote);
+        assert!(merge(&remote, capture(&mut store)?, &[]).bar.is_empty());
+
+        Ok(())
+    }
 }
