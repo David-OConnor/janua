@@ -2,11 +2,12 @@ use std::cmp::Reverse;
 
 use chrono::{DateTime, Local};
 use eframe::egui::{CursorIcon, Rect, Role, Sense, Ui, WidgetInfo, vec2};
+use serde::{Deserialize, Serialize};
 
 use super::{Icon, Item, Location, icons};
 use crate::ui::{chrome::caption_at_size, theme::palette};
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
 enum Column {
     Name,
     Url,
@@ -14,7 +15,7 @@ enum Column {
     Modified,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
 pub(super) struct Sort {
     column: Column,
     descending: bool,
@@ -169,14 +170,5 @@ pub(super) fn draw(ui: &Ui, rect: Rect, item: &Item) {
             palette(ui).muted,
             12.,
         );
-    }
-}
-
-pub(super) fn tooltip(ui: &mut Ui, item: &Item) {
-    let dates = item.dates();
-    for (label, time) in [("Added", dates.added), ("Modified", dates.modified)] {
-        if time.is_some() {
-            ui.weak(format!("{label}  {}", date(time, "%Y-%m-%d %H:%M:%S")));
-        }
     }
 }

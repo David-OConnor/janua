@@ -383,7 +383,7 @@ impl Browser {
         )
         .clicked()
         {
-            self.bookmark();
+            self.bookmark(&ctx);
         }
     }
 

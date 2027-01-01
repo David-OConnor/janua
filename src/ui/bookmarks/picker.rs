@@ -154,6 +154,10 @@ impl FolderPicker {
         width: f32,
     ) -> bool {
         let (hit, open) = Self::button(ui, data, folder, width);
+        if !hit.enabled() {
+            return false;
+        }
+
         let screen = ui.ctx().content_rect();
         let above = hit.rect.top() - screen.top();
         let below = screen.bottom() - hit.rect.bottom();

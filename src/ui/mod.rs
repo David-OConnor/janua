@@ -167,13 +167,15 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(
-        ctx: &Context,
+        cc: &eframe::CreationContext<'_>,
         profile: PathBuf,
         icon: TextureHandle,
         url: Option<String>,
         private: bool,
     ) -> Self {
+        let ctx = &cc.egui_ctx;
         let (bookmarks, error) = Store::open(profile.join("bookmarks.json"));
+        let bookmark_ui = bookmarks::BookmarkUi::load(cc.storage, &bookmarks.data);
         let (preferences, prefs_error) =
             Store::<Preferences>::open(profile.join("preferences.json"));
         ctx.set_theme(preferences.data.appearance.interface);
@@ -213,7 +215,7 @@ impl Browser {
             settings: Default::default(),
             extensions: Default::default(),
             bookmarks,
-            bookmark_ui: Default::default(),
+            bookmark_ui,
             error: error.or(prefs_error),
             icon,
             window_title: String::new(),
@@ -1091,7 +1093,7 @@ impl Browser {
     }
 
     fn dialog_open(&self) -> bool {
-        self.bookmark_ui.is_open()
+        self.bookmark_ui.browser_dialog()
             || self.closed_tabs_menu.is_some()
             || self.extensions.blocked()
             || self.settings.time_range.is_some()
@@ -1153,9 +1155,9 @@ impl Browser {
         } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::B) {
             self.toggle_bookmark_bar();
         } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::O) {
-            self.bookmark_ui.manage = true;
+            self.bookmark_ui.open_manager(ctx);
         } else if ctrl(Key::D) {
-            self.bookmark();
+            self.bookmark(ctx);
         } else if ctrl(Key::F5) {
             self.act(ctx, Action::HardReload);
         } else if ctrl(Key::R) || take(Modifiers::NONE, Key::F5) {
@@ -1205,6 +1207,12 @@ impl Browser {
 }
 
 impl eframe::App for Browser {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if !self.private && self.bookmarks.writable {
+            self.bookmark_ui.save(storage, &self.bookmarks.data);
+        }
+    }
+
     fn persist_egui_memory(&self) -> bool {
         false
     }

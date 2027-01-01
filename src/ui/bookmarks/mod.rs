@@ -2,13 +2,16 @@ mod columns;
 mod editor;
 mod manager;
 mod picker;
+mod view;
+mod window;
 
 use std::{collections::HashSet, fs, path::Path};
 
 use anyhow::Result;
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Id, Key, LayerId, Layout, Modal, Order, Popup,
-    PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, Sense, Ui, vec2,
+    self, Align, Align2, Color32, Context, FontId, Id, Key, Layout, Modal, Popup,
+    PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, Sense, Ui, ViewportBuilder,
+    vec2,
 };
 use rfd::FileDialog;
 use url::Url;
@@ -38,6 +41,47 @@ struct Removal {
     locations: Vec<Location>,
     title: String,
     prompt: &'static str,
+    remove_selected: bool,
+}
+
+impl Removal {
+    fn buttons(&mut self, ui: &mut Ui) -> bool {
+        let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if pressed(Key::ArrowLeft)
+            || pressed(Key::ArrowRight)
+            || pressed(Key::ArrowUp)
+            || pressed(Key::ArrowDown)
+            || pressed(Key::Tab)
+        {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            self.remove_selected = !self.remove_selected;
+        }
+
+        // Consume Enter before egui can activate the previously focused button.
+        let enter =
+            pressed(Key::Enter) && ui.memory(|m| m.top_modal_layer() == Some(ui.layer_id()));
+        let mut button = |label: &str, selected: bool| {
+            let hit = ui.button(label);
+            if selected {
+                hit.request_focus();
+                ui.painter().rect_stroke(
+                    hit.rect.expand(1.),
+                    4.,
+                    (2., palette(ui).blue),
+                    egui::StrokeKind::Outside,
+                );
+            }
+
+            hit.clicked() || (selected && enter)
+        };
+
+        if button("Cancel", !self.remove_selected) {
+            ui.close();
+            return false;
+        }
+
+        button("Remove", self.remove_selected)
+    }
 }
 
 enum Transfer {
@@ -52,7 +96,10 @@ pub(super) fn bookmark_click(hit: &Response) -> Option<TabTarget> {
 
 #[derive(Default)]
 pub(super) struct BookmarkUi {
-    pub manage: bool,
+    window: Option<ViewportBuilder>,
+    manager_prompt: bool,
+    pub(super) manager_popup: bool,
+    layout: view::Layout,
     pub star: Pos2,
     folder: Location,
     collapsed: HashSet<Location>,
@@ -60,6 +107,7 @@ pub(super) struct BookmarkUi {
     search: String,
     sort: Option<columns::Sort>,
     selection: manager::Selection,
+    bookmark_total: Option<(u64, usize)>,
     clipboard: Option<manager::Clipboard>,
     context: Option<(Location, Pos2)>,
     editor: Option<Editor>,
@@ -69,8 +117,8 @@ pub(super) struct BookmarkUi {
 }
 
 impl BookmarkUi {
-    pub fn is_open(&self) -> bool {
-        self.manage || self.editing()
+    pub(super) fn browser_dialog(&self) -> bool {
+        self.editing() && !self.manager_prompt
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -78,10 +126,17 @@ impl BookmarkUi {
     }
 
     pub(super) fn context_click(&mut self, hit: &Response, parent: &Location, index: usize) {
-        if hit.secondary_clicked() {
-            let pos = hit.interact_pointer_pos().unwrap_or(hit.rect.center());
-            self.context = Some((parent.child(index), pos));
+        if !hit.secondary_clicked() {
+            return;
         }
+
+        if self.manager_prompt {
+            self.open_manager(&hit.ctx);
+            return;
+        }
+
+        let pos = hit.interact_pointer_pos().unwrap_or(hit.rect.center());
+        self.context = Some((parent.child(index), pos));
     }
 
     fn new_bookmark(&mut self, parent: Location) {
@@ -133,52 +188,17 @@ impl BookmarkUi {
             locations,
             title,
             prompt,
+            remove_selected: true,
         });
     }
 }
 
 impl Browser {
     pub(super) fn apply_synced_bookmarks(&mut self, data: Bookmarks) -> Result<()> {
-        let mut collapsed = HashSet::new();
-        let mut ids = HashSet::new();
-        for loc in &self.bookmark_ui.collapsed {
-            if let Some(Item::Folder { id, .. }) = self.bookmarks.data.item(loc) {
-                ids.insert(id);
-            } else if loc.depth() == 0 {
-                collapsed.insert(loc.clone());
-            }
-        }
-
-        let mut folder = self.bookmark_ui.folder.clone();
-        let active = match self.bookmarks.data.item(&folder) {
-            Some(Item::Folder { id, .. }) => {
-                folder = Location::MENU;
-
-                Some(id)
-            }
-            _ => None,
-        };
-        if active.is_some() || !ids.is_empty() {
-            data.visit(|parent, items| {
-                for (i, item) in items.iter().enumerate() {
-                    let Item::Folder { id, .. } = item else {
-                        continue;
-                    };
-
-                    if Some(id) == active {
-                        folder = parent.child(i);
-                    }
-                    if ids.contains(id) {
-                        collapsed.insert(parent.child(i));
-                    }
-                }
-            });
-        }
-
+        let view = self.bookmark_ui.snapshot(&self.bookmarks.data);
         self.bookmarks.save(data)?;
-        self.bookmark_ui.folder = folder;
-        self.bookmark_ui.collapsed = collapsed;
         self.bookmark_ui.reset_positions();
+        self.bookmark_ui.restore(view, &self.bookmarks.data);
         self.suggestions = Default::default();
 
         Ok(())
@@ -454,81 +474,59 @@ impl Browser {
     }
 
     pub(super) fn bookmark_dialogs(&mut self, ui: &Ui) {
-        let ctx = ui.ctx();
         if let Some((location, pos)) = self.bookmark_ui.context.take() {
             self.bookmark_context_menu(ui, location, pos);
-            return;
+        } else if self.bookmark_ui.browser_dialog() {
+            self.bookmark_prompt(ui.ctx());
         }
 
-        if self.bookmark_ui.manage {
-            let id = Id::unique("manage_bookmarks");
-            let layer = LayerId::new(Order::Middle, id);
-            let bounds = ctx.content_rect().shrink(6.);
-            let initial = (bounds.size() * 0.92).min(vec2(1080., 720.));
-            let popup = Popup::is_any_open(ctx);
-            let was_top = ctx.memory(|m| m.top_modal_layer() == Some(layer));
-            ctx.memory_mut(|m| m.set_modal_layer(layer));
-            ui.painter()
-                .rect_filled(ctx.content_rect(), 0, Color32::from_black_alpha(80));
+        self.bookmark_manager(ui.ctx());
+    }
 
-            let mut open = true;
-            let window =
-                egui::Window::new(egui::RichText::new("Manage bookmarks").size(14.).strong())
-                    .id(id)
-                    .open(&mut open)
-                    .collapsible(false)
-                    .resizable(true)
-                    .default_rect(Rect::from_center_size(bounds.center(), initial))
-                    .min_size(vec2(438., 220.).min(bounds.size()))
-                    .constrain_to(bounds)
-                    .show(ctx, |ui| self.manager(ui));
-            let dismissed = was_top
-                && !popup
-                && (window.is_some_and(|w| w.response.clicked_elsewhere())
-                    || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)));
-
-            if !open || dismissed {
-                self.bookmark_ui = BookmarkUi::default();
-            }
-        }
-
+    fn bookmark_prompt(&mut self, ctx: &Context) {
         if let Some(editor) = self.bookmark_ui.editor.take() {
             self.bookmark_editor(ctx, editor);
-        } else if let Some(removal) = self.bookmark_ui.remove.take() {
+        } else if let Some(mut removal) = self.bookmark_ui.remove.take() {
             let modal = Modal::new(Id::unique("remove_bookmark")).show(ctx, |ui| {
                 ui.set_width(340.);
                 ui.heading(removal.prompt);
                 ui.add(egui::Label::new(&removal.title).truncate());
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        ui.close();
-                    }
+                ui.add_space(4.);
 
-                    ui.button("Remove").clicked()
-                })
-                .inner
+                ui.horizontal(|ui| removal.buttons(ui)).inner
             });
 
             if modal.inner {
-                let mut data = self.bookmarks.data.clone();
-                let folder = data.remove_items(&removal.locations, self.bookmark_ui.folder.clone());
-                if let Err(err) = self.save_bookmarks(data) {
+                if let Err(err) = self.remove_bookmarks(&removal.locations) {
                     let message = format!("Could not save bookmarks. {err:#}");
-                    if self.bookmark_ui.manage {
+                    if self.bookmark_ui.manager_prompt {
                         self.bookmark_ui.status = Some(message);
                     } else {
                         self.error = Some(message);
                     }
-                } else if self.bookmark_ui.manage {
-                    self.bookmark_ui.relocate_folders(&removal.locations, None);
-                    self.bookmark_ui.folder = folder;
-                    self.bookmark_ui.reset_positions();
-                    self.bookmark_ui.status = None;
                 }
             } else if !modal.should_close() {
                 self.bookmark_ui.remove = Some(removal);
             }
         }
+    }
+
+    fn remove_bookmarks(&mut self, locations: &[Location]) -> Result<()> {
+        let mut data = self.bookmarks.data.clone();
+        let folder = data.remove_items(locations, self.bookmark_ui.folder.clone());
+        self.save_bookmarks(data)?;
+
+        let state = &mut self.bookmark_ui;
+        state.relocate_folders(locations, None);
+        if state.folder != folder {
+            state.layout.restore_items = !locations.iter().any(|loc| loc.contains(&state.folder));
+            state.folder = folder;
+        }
+
+        state.reset_positions();
+        state.status = None;
+
+        Ok(())
     }
 
     pub(super) fn bookmark_file_dialog(&mut self, frame: &eframe::Frame) {

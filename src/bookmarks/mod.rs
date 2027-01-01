@@ -173,7 +173,7 @@ impl From<BookmarkFile> for Bookmarks {
     }
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Location {
     bar: bool,
     indices: Vec<usize>,

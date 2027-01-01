@@ -576,7 +576,6 @@ impl Browser {
     fn restore_extensions(&mut self, ctx: &Context) {
         if self.sync.last.is_none()
             || !self.sync.choices.extensions
-            || self.bookmark_ui.manage
             || self.settings.addons.downloading()
             || self.extensions.blocked()
             || self.sync.error.is_some()
@@ -655,7 +654,7 @@ impl Browser {
         }
 
         // An editor and an open menu both refer to bookmark positions.
-        if self.bookmark_ui.editing() || Popup::is_any_open(ctx) {
+        if self.bookmark_ui.editing() || self.bookmark_ui.manager_popup || Popup::is_any_open(ctx) {
             return;
         }
 

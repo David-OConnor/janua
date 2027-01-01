@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     bookmarks::Dates,
+    profile::Store,
     ui::{chrome::caption_at_size, theme::palette},
 };
 
@@ -20,14 +21,14 @@ type Row<'a> = (Location, &'a Item);
 
 #[derive(Default)]
 pub(super) struct Selection {
-    locations: HashSet<Location>,
-    sidebar: bool,
-    anchor: Option<Location>,
+    pub(super) locations: HashSet<Location>,
+    pub(super) sidebar: bool,
+    pub(super) anchor: Option<Location>,
     reveal: bool,
 }
 
 impl Selection {
-    fn folder(folder: &Location) -> Self {
+    pub(super) fn folder(folder: &Location) -> Self {
         if folder.depth() == 0 {
             return Self::default();
         }
@@ -165,6 +166,11 @@ impl BookmarkDrag {
 
 impl BookmarkUi {
     pub(super) fn show_folder(&mut self, folder: Location) {
+        if self.folder != folder || !self.search.trim().is_empty() {
+            self.layout.item_scroll = 0.;
+            self.layout.restore_items = false;
+        }
+
         self.collapsed
             .retain(|loc| loc == &folder || !loc.contains(&folder));
         self.folder = folder;
@@ -263,7 +269,7 @@ impl BookmarkUi {
         search.has_focus() || search.lost_focus()
     }
 
-    fn rows<'a>(&self, data: &'a Bookmarks) -> Vec<Row<'a>> {
+    pub(super) fn rows<'a>(&self, data: &'a Bookmarks) -> Vec<Row<'a>> {
         let query = self.search.trim().to_lowercase();
         if query.is_empty() {
             return data
@@ -328,7 +334,38 @@ impl BookmarkUi {
         })
     }
 
-    fn toolbar(&self, ui: &mut Ui, data: &Bookmarks, action: &mut Option<Action>) {
+    fn summary(&mut self, store: &Store<Bookmarks>) -> String {
+        fn count_links(items: &[Item]) -> usize {
+            items.iter().filter_map(Item::url).count()
+        }
+
+        let data = &store.data;
+        let total = match self.bookmark_total {
+            Some((generation, total)) if generation == store.generation => total,
+            _ => {
+                let mut total = 0;
+                data.visit(|_, items| total += count_links(items));
+                self.bookmark_total = Some((store.generation, total));
+
+                total
+            }
+        };
+
+        let selected = self.selection.locations.len();
+        let current = count_links(data.entries(&self.folder));
+        let path = self.folder.label(data);
+        let noun = |count| if count == 1 { "bookmark" } else { "bookmarks" };
+
+        format!(
+            "{selected} selected   ·   {total} {} total.  {current} {} in {path}",
+            noun(total),
+            noun(current)
+        )
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, store: &Store<Bookmarks>, action: &mut Option<Action>) {
+        let summary = self.summary(store);
+        let data = &store.data;
         let any = !self.selection.locations.is_empty();
         let single = self.selection.single();
         let editable = single
@@ -385,9 +422,7 @@ impl BookmarkUi {
                 }
             }
 
-            if ui.available_width() > 92. {
-                ui.weak(format!("{} selected", self.selection.locations.len()));
-            }
+            ui.add(egui::Label::new(egui::RichText::new(summary).weak()).truncate());
         });
     }
 
@@ -398,6 +433,10 @@ impl BookmarkUi {
         item: Option<&Item>,
         action: &mut Option<Action>,
     ) {
+        if !hit.enabled() {
+            return;
+        }
+
         Popup::context_menu(hit).style(menu_style).show(|ui| {
             if let Some(item) = item {
                 if self.selection.single().is_some() && !matches!(item, Item::Separator) {
@@ -476,16 +515,21 @@ impl BookmarkUi {
             !self.collapsed.contains(folder)
         });
 
-        let area = ScrollArea::vertical()
+        let mut scroll = ScrollArea::vertical()
             .id_salt("bookmark_folders")
-            .auto_shrink([false, false])
-            .show_rows(ui, ROW_HEIGHT, folders.len(), |ui, range| {
-                scroll_while_dragging(ui);
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.layout.restore_folders) {
+            scroll = scroll.vertical_scroll_offset(self.layout.folder_scroll);
+        }
 
-                for (folder, items) in &folders[range] {
-                    self.folder_row(ui, data, folder, items, action);
-                }
-            });
+        let area = scroll.show_rows(ui, ROW_HEIGHT, folders.len(), |ui, range| {
+            scroll_while_dragging(ui);
+
+            for (folder, items) in &folders[range] {
+                self.folder_row(ui, data, folder, items, action);
+            }
+        });
+        self.layout.folder_scroll = area.state.clamped_offset().y;
 
         self.blank_area(ui, area.inner_rect, folders.len(), false, action);
     }
@@ -617,16 +661,8 @@ impl BookmarkUi {
         }
     }
 
-    fn row(
-        &mut self,
-        ui: &mut Ui,
-        data: &Bookmarks,
-        rows: &[Row],
-        index: usize,
-        action: &mut Option<Action>,
-    ) {
-        let browsing = self.search.trim().is_empty();
-        let reorder = browsing && self.sort.is_none();
+    fn row(&mut self, ui: &mut Ui, rows: &[Row], index: usize, action: &mut Option<Action>) {
+        let reorder = self.search.trim().is_empty() && self.sort.is_none();
         let (loc, item) = &rows[index];
         let (rect, hit) = ui.allocate_exact_size(
             vec2(ui.available_width(), ROW_HEIGHT),
@@ -679,25 +715,9 @@ impl BookmarkUi {
         }
 
         self.context_menu(&hit, loc, Some(item), action);
-        hit.on_hover_ui(|ui| {
-            ui.label(item.name());
-            if let Item::Link(link) = item {
-                ui.label(&link.url);
-            }
-            if !browsing {
-                ui.weak(loc.split().0.label(data));
-            }
-            columns::tooltip(ui, item);
-        });
     }
 
-    fn list(
-        &mut self,
-        ui: &mut Ui,
-        data: &Bookmarks,
-        rows: &mut [Row],
-        action: &mut Option<Action>,
-    ) {
+    fn list(&mut self, ui: &mut Ui, rows: &mut [Row], action: &mut Option<Action>) {
         let browsing = self.search.trim().is_empty();
         ui.spacing_mut().item_spacing.y = 0.;
         columns::header(ui, &mut self.sort);
@@ -709,6 +729,10 @@ impl BookmarkUi {
         let mut scroll = ScrollArea::vertical()
             .id_salt((&self.folder, browsing, self.sort))
             .auto_shrink([false, false]);
+        if std::mem::take(&mut self.layout.restore_items) {
+            scroll = scroll.vertical_scroll_offset(self.layout.item_scroll);
+        }
+
         if std::mem::take(&mut self.selection.reveal)
             && let Some(index) = rows
                 .iter()
@@ -731,10 +755,11 @@ impl BookmarkUi {
 
             scroll_while_dragging(ui);
             for index in range {
-                self.row(ui, data, rows, index, action);
+                self.row(ui, rows, index, action);
             }
         });
 
+        self.layout.item_scroll = area.state.clamped_offset().y;
         self.blank_area(ui, area.inner_rect, rows.len(), browsing, action);
     }
 
@@ -856,7 +881,7 @@ fn draw_row(ui: &Ui, hit: &Response, item: &Item, selected: bool, cut: bool, ind
 }
 
 impl Browser {
-    pub(super) fn manager(&mut self, ui: &mut Ui) {
+    pub(super) fn manager(&mut self, ui: &mut Ui, open: &mut Option<(String, TabTarget)>) {
         let state = &mut self.bookmark_ui;
         let data = &self.bookmarks.data;
         let typing = state.controls(ui, data);
@@ -870,7 +895,7 @@ impl Browser {
         } else {
             state.shortcut(ui, data)
         };
-        state.toolbar(ui, data, &mut action);
+        state.toolbar(ui, &self.bookmarks, &mut action);
         ui.separator();
 
         let height = (ui.available_height() - 24.).max(30.);
@@ -889,7 +914,7 @@ impl Browser {
 
         let mut list = ui.new_child(UiBuilder::new().id_salt("items").max_rect(rect));
         let mut rows = state.rows(data);
-        state.list(&mut list, data, &mut rows, &mut action);
+        state.list(&mut list, &mut rows, &mut action);
         state.footer(ui);
 
         let Some(action) = action else { return };
@@ -911,9 +936,7 @@ impl Browser {
 
                 match data.item(loc) {
                     Some(Item::Link(link)) => {
-                        let url = link.url.clone();
-                        ui.close_kind(egui::UiKind::Window);
-                        self.open_bookmark(ui.ctx(), &url, target);
+                        *open = Some((link.url.clone(), target));
                     }
                     Some(Item::Folder { .. }) => state.show_folder(loc.clone()),
                     _ => {}

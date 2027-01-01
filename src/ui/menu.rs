@@ -256,14 +256,14 @@ impl Browser {
             )
             .clicked()
         {
-            self.bookmark();
+            self.bookmark(ui.ctx());
             ui.close();
         }
         if ui
             .add(Button::new("Manage bookmarks…").shortcut_text("Ctrl+Shift+O"))
             .clicked()
         {
-            self.bookmark_ui.manage = true;
+            self.bookmark_ui.open_manager(ui.ctx());
             ui.close();
         }
         ui.separator();

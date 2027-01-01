@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 style.spacing.scroll.foreground_color = true;
             });
             let icon = ctx.load_texture("janua", logo, TextureOptions::LINEAR);
-            let app = ui::Browser::new(ctx, profile, icon, url, private);
+            let app = ui::Browser::new(cc, profile, icon, url, private);
 
             Ok(Box::new(app))
         }),

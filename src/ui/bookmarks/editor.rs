@@ -16,7 +16,12 @@ enum Action {
 }
 
 impl Browser {
-    pub(in crate::ui) fn bookmark(&mut self) {
+    pub(in crate::ui) fn bookmark(&mut self, ctx: &Context) {
+        if self.bookmark_ui.manager_prompt {
+            self.bookmark_ui.open_manager(ctx);
+            return;
+        }
+
         let tab = &self.tabs[self.active];
         if tab.url.is_empty() || tab.is_settings() {
             return;
@@ -96,13 +101,11 @@ impl Browser {
     }
 
     fn apply_edit(&mut self, editor: &Editor, action: Action) -> Result<()> {
-        let mut data = self.bookmarks.data.clone();
         if let Action::Remove(location) = action {
-            data.remove(&location);
-
-            return self.save_bookmarks(data);
+            return self.remove_bookmarks(&[location]);
         }
 
+        let mut data = self.bookmarks.data.clone();
         let mut item = editor.item.clone();
         if let Item::Link(link) = &mut item {
             if !editor.page {
@@ -138,19 +141,25 @@ impl Browser {
         let folder = data.put(editor.original.as_ref(), editor.folder.clone(), item)?;
         self.save_bookmarks(data)?;
 
-        if self.bookmark_ui.manage {
-            if let Some(original) = &editor.original
-                && original.split().0 != editor.folder
+        let state = &mut self.bookmark_ui;
+        if let Some(original) = &editor.original
+            && original.split().0 != editor.folder
+        {
+            let last = folder.child(self.bookmarks.data.entries(&folder).len() - 1);
+            let sources = std::slice::from_ref(original);
+            state.relocate_folders(sources, Some(&last));
+            if let Some(moved) = state.folder.clone().relocated(sources, Some(&last))
+                && moved != state.folder
             {
-                let last = folder.child(self.bookmarks.data.entries(&folder).len() - 1);
-                self.bookmark_ui
-                    .relocate_folders(std::slice::from_ref(original), Some(&last));
+                state.folder = moved;
+                state.layout.restore_items = true;
             }
 
-            self.bookmark_ui.show_folder(folder);
-            if editor.original.is_some() {
-                self.bookmark_ui.reset_positions();
-            }
+            state.reset_positions();
+        }
+
+        if state.manager_prompt {
+            state.show_folder(folder);
         }
 
         Ok(())
