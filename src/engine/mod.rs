@@ -17,6 +17,9 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod platform;
 mod settings;
 mod surface;
 mod wire;
@@ -134,6 +137,8 @@ fn executable() -> PathBuf {
     let bundled = "ladybird/bin/ladybird-hub.exe";
     #[cfg(target_os = "linux")]
     let bundled = "ladybird/libexec/ladybird-hub";
+    #[cfg(target_os = "macos")]
+    let bundled = "../Helpers/Ladybird.app/Contents/MacOS/ladybird-hub";
 
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent()
@@ -165,6 +170,17 @@ fn executable() -> PathBuf {
     ] {
         if Path::new(file).is_file() {
             return file.into();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    for base in [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|home| home.join("Applications"))]
+        .into_iter()
+        .flatten()
+    {
+        let path = base.join("Ladybird.app/Contents/MacOS/ladybird-hub");
+        if path.is_file() {
+            return path;
         }
     }
 

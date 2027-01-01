@@ -329,7 +329,8 @@ fn folder_label(ui: &Ui, data: &Bookmarks, folder: &Location, rect: Rect, show_p
     let icon = rect.left_center() + vec2(15. + indent, 0.);
     icons::draw(ui.painter(), icon, Icon::Folder, palette(ui).muted, 0.8);
     let text = rect.with_min_x(icon.x + 14.).with_max_x(rect.right() - 10.);
-    let name = folder.folder_name(data);
+    let caption_text = folder.folder_caption(data);
+    let name = caption_text.as_ref();
     if !show_parent || folder.depth() == 0 {
         caption(ui, text, name, palette(ui).ink);
         return;

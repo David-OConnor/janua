@@ -166,6 +166,12 @@ impl Account {
         self.last.extensions.as_ref()?.data.as_ref()
     }
 
+    pub fn bookmark_snapshot(&self) -> Option<(u64, usize)> {
+        let version = self.last.bookmarks.as_ref()?;
+
+        Some((version.revision, version.data.as_ref()?.len()))
+    }
+
     pub fn request(
         &self,
         profile: &Path,
@@ -228,12 +234,7 @@ impl Account {
 
         if let Some(remote) = accept(&mut last.bookmarks, sent.bookmarks, reply.bookmarks)? {
             bookmarks::validate(remote)?;
-            let base = self
-                .last
-                .bookmarks
-                .as_ref()
-                .and_then(|v| v.data.as_deref())
-                .unwrap_or_default();
+            let base = self.last.bookmarks.as_ref().and_then(|v| v.data.as_deref());
             let local = bookmarks::capture(library)?;
             if local != *remote {
                 let mut merged = bookmarks::merge(base, local, remote);

@@ -3,10 +3,15 @@ use std::collections::HashMap;
 use anyhow::{Result, ensure};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 
+#[cfg(target_os = "macos")]
+use super::platform::BackingStore;
 use super::{
     platform::{Attachment, Mapping},
     wire::Reader,
 };
+
+#[cfg(not(target_os = "macos"))]
+type BackingStore = Bitmap;
 
 struct Bitmap {
     memory: Mapping,
@@ -35,23 +40,25 @@ impl Bitmap {
         })
     }
 
-    fn copy(&self, [x, y, w, h]: [usize; 4]) -> ColorImage {
-        let mut pixels = Vec::with_capacity(w * h);
-        let stride = self.size[0] * 4;
-        let bytes = self.memory.bytes();
-
-        for row in y..y + h {
-            let start = row * stride + x * 4;
-            let line = bytes[start..start + w * 4].as_chunks::<4>().0.iter();
-            if self.bgra {
-                pixels.extend(line.map(|p| Color32::from_rgb(p[2], p[1], p[0])));
-            } else {
-                pixels.extend(line.map(|p| Color32::from_rgb(p[0], p[1], p[2])));
-            }
-        }
-
-        ColorImage::new([w, h], pixels)
+    #[cfg(not(target_os = "macos"))]
+    fn copy(&self, rect: [usize; 4]) -> Option<ColorImage> {
+        Some(copy_pixels(self.memory.bytes(), self.size[0] * 4, self.bgra, rect))
     }
+}
+
+pub(super) fn copy_pixels(bytes: &[u8], stride: usize, bgra: bool, [x, y, w, h]: [usize; 4]) -> ColorImage {
+    let mut pixels = Vec::with_capacity(w * h);
+    for row in y..y + h {
+        let start = row * stride + x * 4;
+        let line = bytes[start..start + w * 4].as_chunks::<4>().0.iter();
+        if bgra {
+            pixels.extend(line.map(|p| Color32::from_rgb(p[2], p[1], p[0])));
+        } else {
+            pixels.extend(line.map(|p| Color32::from_rgb(p[0], p[1], p[2])));
+        }
+    }
+
+    ColorImage::new([w, h], pixels)
 }
 
 pub fn favicon(r: &mut Reader, handles: &[Attachment]) -> Result<Option<ColorImage>> {
@@ -83,7 +90,7 @@ pub struct Surface {
     pub zoom: Option<f32>,
     pub editing: bool,
     pub pending_word: Option<(u64, egui::Vec2)>,
-    buffers: HashMap<u32, Bitmap>,
+    buffers: HashMap<u32, BackingStore>,
     front: Option<u32>,
     size: [usize; 2],
     damage: Option<[usize; 4]>,
@@ -108,8 +115,16 @@ impl Surface {
             if replace && index == 0 {
                 self.front = Some(id);
             }
-            ensure!(r.u8()? == 0, "Unsupported shared GPU handle");
-            self.buffers.insert(id, Bitmap::read(r, handle, 32768)?);
+
+            #[cfg(target_os = "macos")]
+            let bitmap = BackingStore::new(handle)?;
+            #[cfg(not(target_os = "macos"))]
+            let bitmap = {
+                ensure!(r.u8()? == 0, "Unsupported shared GPU handle");
+
+                Bitmap::read(r, handle, 32768)?
+            };
+            self.buffers.insert(id, bitmap);
         }
 
         Ok(())
@@ -181,9 +196,9 @@ impl Surface {
             .is_none_or(|t| t.resolution() != self.size)
         {
             self.texture =
-                Some(ctx.load_texture("page", bitmap.copy([0, 0, w, h]), TextureOptions::NEAREST));
+                Some(ctx.load_texture("page", bitmap.copy([0, 0, w, h])?, TextureOptions::NEAREST));
             self.damage = None;
-        } else if let Some([x, y, dw, dh]) = self.damage.take() {
+        } else if let Some([x, y, dw, dh]) = self.damage {
             let region = if dw > 0 && dh > 0 && x + dw <= w && y + dh <= h {
                 [x, y, dw, dh]
             } else {
@@ -192,9 +207,10 @@ impl Surface {
 
             self.texture.as_mut()?.set_partial(
                 [region[0], region[1]],
-                bitmap.copy(region),
+                bitmap.copy(region)?,
                 TextureOptions::NEAREST,
             );
+            self.damage = None;
         }
 
         self.texture.as_ref()

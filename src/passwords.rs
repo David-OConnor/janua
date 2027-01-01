@@ -150,6 +150,11 @@ fn credential(path: &Path) -> Result<keyring_core::Entry> {
         zbus_secret_service_keyring_store::Store::new()?,
         [("label", "Janua Passwords")].into(),
     );
+    #[cfg(target_os = "macos")]
+    let (store, options) = (
+        apple_native_keyring_store::keychain::Store::new()?,
+        Default::default(),
+    );
 
     Ok(store.build("Janua Passwords", &profile, Some(&options))?)
 }

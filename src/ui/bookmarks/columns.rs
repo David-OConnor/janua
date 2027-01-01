@@ -145,7 +145,7 @@ pub(super) fn draw(ui: &Ui, rect: Rect, item: &Item) {
     let name = name
         .with_min_x(name.left() + 28.)
         .with_max_x(name.right() - 6.);
-    caption_at_size(ui, name, item.name(), palette(ui).ink, 12.);
+    caption_at_size(ui, name, &item.display_name(), palette(ui).ink, 12.);
     if let Item::Link(link) = item {
         caption_at_size(
             ui,

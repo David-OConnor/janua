@@ -24,7 +24,7 @@ pub struct Row {
     kind: Kind,
     title: String,
     url: String,
-    // Carry local dates through merges, including when match_imports changes an ID.
+    // Keep dates local when matching IDs.
     #[serde(skip)]
     dates: Dates,
 }
@@ -143,8 +143,9 @@ pub fn validate(rows: &[Row]) -> Result<()> {
     Ok(())
 }
 
-// Match independent imports one-to-one. A copied profile already shares IDs.
-fn match_imports(local: &mut [Row], remote: &[Row]) {
+// Match independent imports one-to-one. After first sync, only match new folders
+// created on both computers when one copy is empty.
+fn match_additions(base: Option<&[Row]>, local: &mut [Row], remote: &[Row]) {
     fn key(row: &Row) -> (String, Kind, String) {
         let text = if row.kind == Kind::Link {
             &row.url
@@ -155,15 +156,40 @@ fn match_imports(local: &mut [Row], remote: &[Row]) {
         (row.parent.clone(), row.kind, text.clone())
     }
 
-    let present: HashSet<_> = local.iter().map(|r| r.id.clone()).collect();
-    let mut shared = HashSet::new();
+    // An agreed empty collection is different from a first import.
+    let eligible = |r: &Row| base.is_none() || r.kind == Kind::Folder;
+    let mut known: HashSet<_> = base.unwrap_or_default().iter().map(|r| &r.id).collect();
+    if !local.iter().any(|r| eligible(r) && !known.contains(&r.id)) {
+        return;
+    }
+
+    let present: HashSet<_> = local.iter().map(|r| &r.id).collect();
     let mut candidates = HashMap::<_, VecDeque<_>>::new();
     for row in remote {
         if present.contains(&row.id) {
-            shared.insert(&row.id);
-        } else {
+            known.insert(&row.id);
+        } else if eligible(row) && !known.contains(&row.id) {
             candidates.entry(key(row)).or_default().push_back(&row.id);
         }
+    }
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut populated = HashSet::new();
+    if let Some(base) = base {
+        // Skip ambiguous siblings and established names.
+        for rows in [base, &*local, remote] {
+            let mut names = HashSet::new();
+            for row in rows.iter().filter(|r| r.kind == Kind::Folder) {
+                if known.contains(&row.id) || !names.insert((&row.parent, &row.title)) {
+                    candidates.remove(&key(row));
+                }
+            }
+        }
+
+        populated.extend(local.iter().chain(remote).map(|r| r.parent.clone()));
     }
 
     let mut renamed = HashMap::new();
@@ -172,8 +198,10 @@ fn match_imports(local: &mut [Row], remote: &[Row]) {
             row.parent.clone_from(parent);
         }
 
-        if !shared.contains(&row.id)
+        if eligible(row)
+            && !known.contains(&row.id)
             && let Some(id) = candidates.get_mut(&key(row)).and_then(VecDeque::pop_front)
+            && (!populated.contains(&row.id) || !populated.contains(id))
         {
             renamed.insert(row.id.clone(), id.clone());
             row.id.clone_from(id);
@@ -193,7 +221,7 @@ fn children(rows: &[Row]) -> HashMap<&str, Vec<&str>> {
     result
 }
 
-pub fn merge(base: &[Row], mut local: Vec<Row>, remote: &[Row]) -> Bookmarks {
+pub fn merge(base: Option<&[Row]>, mut local: Vec<Row>, remote: &[Row]) -> Bookmarks {
     fn build(parent: &str, groups: &mut HashMap<String, Vec<Row>>, depth: usize) -> Vec<Item> {
         let mut items = Vec::new();
         for row in groups.remove(parent).unwrap_or_default() {
@@ -223,10 +251,9 @@ pub fn merge(base: &[Row], mut local: Vec<Row>, remote: &[Row]) -> Bookmarks {
         items
     }
 
-    if base.is_empty() {
-        match_imports(&mut local, remote);
-    }
+    match_additions(base, &mut local, remote);
 
+    let base = base.unwrap_or_default();
     let before: HashMap<_, _> = base.iter().map(|r| (r.id.as_str(), r)).collect();
     let here: HashMap<_, _> = local.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut merged: HashMap<_, _> = remote.iter().map(|r| (r.id.as_str(), r.clone())).collect();
@@ -310,7 +337,7 @@ mod tests {
     #[test]
     fn v1_bookmarks_keep_dates_local_across_merges() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let (mut store, _) = Store::<Bookmarks>::open(dir.path().join("bookmarks.json"));
+        let (mut store, _) = Store::<Bookmarks>::open(dir.path().join("bookmarks.json"), false);
         let dates = Dates::now();
         store.data.bar.push(Item::Link(Bookmark {
             id: "local".into(),
@@ -333,10 +360,14 @@ mod tests {
         // The same bookmark was imported independently on another computer.
         data[0]["id"] = json!("remote");
         let remote: Vec<Row> = serde_json::from_value(data)?;
-        store.data = merge(&[], local, &remote);
+        store.data = merge(None, local, &remote);
         assert!(store.data.bar[0].dates() == dates);
         assert!(capture(&mut store)? == remote);
-        assert!(merge(&remote, capture(&mut store)?, &[]).bar.is_empty());
+        assert!(
+            merge(Some(&remote), capture(&mut store)?, &[])
+                .bar
+                .is_empty()
+        );
 
         Ok(())
     }

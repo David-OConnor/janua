@@ -1,6 +1,6 @@
 //! Private link between the bundled extension and the browser UI.
-#[cfg(target_os = "linux")]
-#[path = "linux.rs"]
+#[cfg(unix)]
+#[path = "unix.rs"]
 mod local;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -139,16 +139,16 @@ pub fn start(
 
     let listener = local::Listener::new()?;
     let token = format!("{:032x}", rand::random::<u128>());
+    let config_home = if cfg!(windows) {
+        "APPDATA"
+    } else if cfg!(target_os = "macos") {
+        "XDG_DATA_HOME"
+    } else {
+        "XDG_CONFIG_HOME"
+    };
     cmd.arg("--load-extension")
         .arg(dir)
-        .env(
-            if cfg!(windows) {
-                "APPDATA"
-            } else {
-                "XDG_CONFIG_HOME"
-            },
-            config,
-        )
+        .env(config_home, config)
         .env(CHANNEL, listener.name())
         .env(TOKEN, &token);
 

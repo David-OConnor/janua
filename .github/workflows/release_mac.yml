@@ -1,0 +1,106 @@
+name: macOS release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and upload to. Leave empty for a workflow artifact only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Ladybird 2026.53.0 ships only arm64 on macOS.
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: janua
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: janua
+          persist-credentials: false
+
+      # Cargo resolves the path dependency even when targeting macOS.
+      - uses: actions/checkout@v7
+        with:
+          repository: David-OConnor/software_manager
+          ref: 4adcf66ff357f2fa0adcd425e598d89957e3baaa
+          path: software_manager
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: janua
+
+      - name: Build and package Janua
+        id: package
+        run: |
+          bash make_release_mac.sh
+          zip=(janua_*_mac_arm64.zip)
+          [[ ${#zip[@]} == 1 && -f "${zip[0]}" ]]
+          echo "zip=${zip[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Launch the packaged browser
+        timeout-minutes: 3
+        env:
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          ditto -x -k "$ZIP" "$work"
+          cd "$work"
+          codesign --verify --deep --strict Janua.app
+
+          # A title change after two frames must reach Janua through the bundled Hub.
+          mkdir site
+          cat > site/index.html <<'HTML'
+          <!doctype html><title>Loading</title><h1>Janua</h1>
+          <script>
+            requestAnimationFrame(() => requestAnimationFrame(() => document.title = "Janua ready"))
+          </script>
+          HTML
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory site &
+          server=$!
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/ >/dev/null
+          JANUA_PROFILE="$work/profile" Janua.app/Contents/MacOS/janua http://127.0.0.1:8765/ &
+          browser=$!
+          trap 'kill "$browser" "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+          for i in {1..60}; do
+            kill -0 "$browser"
+            if [[ -f profile/history.db ]] && sqlite3 -readonly profile/history.db \
+                "SELECT title FROM pages WHERE url='http://127.0.0.1:8765/'" | grep -qx 'Janua ready'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Janua did not load the test page."
+          exit 1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.zip }}
+          path: janua/${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: gh release upload "$TAG" "$ZIP" --clobber --repo "$GITHUB_REPOSITORY"

@@ -98,6 +98,15 @@ impl Item {
         }
     }
 
+    pub fn display_name(&self) -> Cow<'_, str> {
+        let name = self.name();
+        if matches!(self, Self::Folder { children, .. } if children.is_empty()) {
+            return Cow::Owned(format!("{name} (empty)"));
+        }
+
+        Cow::Borrowed(name)
+    }
+
     pub fn url(&self) -> Option<&str> {
         match self {
             Self::Link(link) => Some(&link.url),
@@ -277,6 +286,12 @@ impl Location {
 
     pub fn folder_name<'a>(&self, bookmarks: &'a Bookmarks) -> &'a str {
         bookmarks.item(self).map_or(self.root_name(), Item::name)
+    }
+
+    pub fn folder_caption<'a>(&self, bookmarks: &'a Bookmarks) -> Cow<'a, str> {
+        bookmarks
+            .item(self)
+            .map_or(Cow::Borrowed(self.root_name()), Item::display_name)
     }
 
     pub fn label(&self, bookmarks: &Bookmarks) -> String {

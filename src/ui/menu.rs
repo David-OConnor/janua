@@ -112,10 +112,8 @@ pub(super) fn folder_menu(
                             .truncate(),
                     )
                 }
-                Item::Folder {
-                    title, children, ..
-                } => {
-                    let mut submenu = egui::menu::SubMenuButton::new(title);
+                Item::Folder { children, .. } => {
+                    let mut submenu = egui::menu::SubMenuButton::new(item.display_name());
                     submenu.button = submenu.button.sense(Sense::click_and_drag());
 
                     // Submenu hover ignores clipping and active drags.

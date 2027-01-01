@@ -1,10 +1,6 @@
-use std::time::Duration;
-
-use eframe::egui::{ProgressBar, RichText, Ui, ViewportCommand};
-use software_manager::{Application, Error, UpdateStatus};
+use eframe::egui::Ui;
 
 use super::{Browser, Page, SettingsText, heading, section};
-use crate::ui::theme::palette;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEYWORDS: &str = "janua version check for updates release notes download and install restart";
@@ -24,7 +20,24 @@ impl Browser {
         true
     }
 
+    #[cfg(target_os = "macos")]
     fn update_controls(&mut self, ui: &mut Ui) {
+        if ui.searchable_button("View releases on GitHub").clicked() {
+            let index = self.add_tab(false);
+            let url = "https://github.com/David-OConnor/janua/releases";
+            self.open(ui.ctx(), index, url.into(), None);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn update_controls(&mut self, ui: &mut Ui) {
+        use std::time::Duration;
+
+        use eframe::egui::{ProgressBar, RichText, ViewportCommand};
+        use software_manager::{Application, Error, UpdateStatus};
+
+        use crate::ui::theme::palette;
+
         let updater = &mut self.settings.updater;
         updater.poll();
 

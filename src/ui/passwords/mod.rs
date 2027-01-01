@@ -8,6 +8,8 @@ use std::{
 
 use anyhow::Result;
 use arboard::Clipboard;
+#[cfg(target_os = "macos")]
+use arboard::SetExtApple;
 #[cfg(target_os = "linux")]
 use arboard::SetExtLinux;
 #[cfg(windows)]
@@ -56,7 +58,7 @@ impl Copied {
         let mut clipboard = Clipboard::new()?;
         #[cfg(windows)]
         let writer = clipboard.set().exclude_from_monitoring();
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         let writer = clipboard.set().exclude_from_history();
         writer.text(password.as_str())?;
 

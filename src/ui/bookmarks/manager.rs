@@ -552,7 +552,8 @@ impl BookmarkUi {
         }
 
         let selected = self.selection.sidebar && self.selection.locations.contains(folder);
-        let name = folder.folder_name(data);
+        let caption = folder.folder_caption(data);
+        let name = caption.as_ref();
         hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
         if selected {
             draw_selection(ui, rect);

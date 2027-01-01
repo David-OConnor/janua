@@ -189,7 +189,7 @@ impl BookmarkUi {
             return Some(BookmarkAction::Open(link.url.clone(), target));
         }
 
-        hit.on_hover_text(item.url().unwrap_or_else(|| item.name()));
+        hit.on_hover_text(item.url().map_or_else(|| item.display_name(), Into::into));
 
         None
     }
@@ -244,7 +244,7 @@ impl BookmarkUi {
                 Item::Separator => "Remove separator?",
             };
 
-            (prompt, item.name().to_owned())
+            (prompt, item.display_name().into_owned())
         } else {
             (
                 "Remove selected items?",
@@ -401,7 +401,7 @@ impl Browser {
             caption(
                 ui,
                 r.with_min_x(r.left() + 23.).with_max_x(r.right() - 6.),
-                item.name(),
+                &item.display_name(),
                 palette(ui).ink,
             );
 
@@ -719,7 +719,7 @@ fn bar_layout(ui: &Ui, rect: Rect, items: &[Item]) -> (Vec<Rect>, Option<Rect>) 
             6.
         } else {
             let text = ui.painter().layout_no_wrap(
-                item.name().to_owned(),
+                item.display_name().into_owned(),
                 FontId::proportional(13.),
                 palette(ui).ink,
             );

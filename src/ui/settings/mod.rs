@@ -78,6 +78,7 @@ pub(super) struct SettingsUi {
     custom_error: Option<String>,
     addons: addons::AddonSearch,
     extension_settings_height: f32,
+    #[cfg(not(target_os = "macos"))]
     updater: software_manager::Updater,
 }
 

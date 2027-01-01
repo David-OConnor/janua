@@ -64,6 +64,9 @@ fn show_in_folder(path: &Path) -> std::io::Result<()> {
         .arg(path)
         .spawn()?;
 
+    #[cfg(target_os = "macos")]
+    let mut child = Command::new("/usr/bin/open").arg("-R").arg(path).spawn()?;
+
     #[cfg(target_os = "linux")]
     let mut child = Command::new("xdg-open")
         .arg(

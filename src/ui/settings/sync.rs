@@ -319,12 +319,24 @@ impl SyncUi {
     }
 
     fn status(&mut self, ui: &mut Ui) {
+        let bookmarks = self
+            .store
+            .data
+            .as_ref()
+            .and_then(Account::bookmark_snapshot);
+
         section(ui, "Janua account", |ui| {
             ui.searchable_label(RichText::new(&self.username).strong());
             if !self.choices.any() {
                 ui.searchable_weak("Sync paused. Choose what to sync below.");
             } else if let Some(last) = &self.last {
                 ui.searchable_weak(format!("Last synced {last}"));
+            }
+
+            if self.choices.bookmarks
+                && let Some((revision, count)) = bookmarks
+            {
+                ui.searchable_weak(format!("Bookmark revision {revision} · {count} items"));
             }
 
             ui.horizontal_wrapped(|ui| {
