@@ -5,7 +5,9 @@ use std::{
 
 use anyhow::Result;
 use chrono::Local;
-use eframe::egui::{Button, Color32, ComboBox, Context, Key, Popup, RichText, TextEdit, Ui};
+use eframe::egui::{
+    Button, Color32, ComboBox, Context, DragAndDrop, Key, Popup, RichText, TextEdit, Ui,
+};
 use tempfile::TempPath;
 use zeroize::Zeroizing;
 
@@ -75,7 +77,7 @@ pub(in crate::ui) struct SyncUi {
 
 impl SyncUi {
     pub(in crate::ui) fn new(profile: &Path, private: bool, schedule: SyncSchedule) -> Self {
-        let (store, mut error) = Store::<Option<Account>>::open(profile.join("sync.json"));
+        let (store, mut error) = Store::<Option<Account>>::open(profile.join("sync.json"), private);
         let mut choices = Choices::default();
         let mut username = String::new();
         if !private && let Some(account) = &store.data {
@@ -653,8 +655,12 @@ impl Browser {
             self.sync.confirm = Zeroizing::default();
         }
 
-        // An editor and an open menu both refer to bookmark positions.
-        if self.bookmark_ui.editing() || self.bookmark_ui.manager_popup || Popup::is_any_open(ctx) {
+        // Editors, menus and drags refer to bookmark positions.
+        if self.bookmark_ui.editing()
+            || self.bookmark_ui.manager_popup
+            || Popup::is_any_open(ctx)
+            || DragAndDrop::has_any_payload(ctx)
+        {
             return;
         }
 

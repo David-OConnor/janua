@@ -174,9 +174,9 @@ impl Browser {
         Some(())
     }
 
-    pub(in crate::ui) fn remove_view(&mut self, view: u64) -> Option<()> {
+    pub(in crate::ui) fn remove_view(&mut self, ctx: &Context, view: u64) -> Option<()> {
         if let Some(i) = self.by_view(view) {
-            self.close(i);
+            self.close(ctx, i);
         } else {
             self.remove_popup(|w| w.panel.view == view)?;
         }

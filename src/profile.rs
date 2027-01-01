@@ -11,6 +11,15 @@ use tempfile::NamedTempFile;
 
 use crate::navigation::SearchSettings;
 
+pub fn private_dir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".jn-");
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+
+    builder.tempdir()
+}
+
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 pub enum TabLayout {
     #[default]
@@ -176,15 +185,27 @@ pub struct Preferences {
     pub developer_extensions: Vec<DeveloperExtension>,
 }
 
+impl Preferences {
+    pub fn for_private_window(self) -> Self {
+        Self {
+            appearance: self.appearance,
+            sidebar_collapsed: self.sidebar_collapsed,
+            bookmarks_bar: self.bookmarks_bar,
+            search: self.search,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct Store<T> {
-    path: PathBuf,
+    path: Option<PathBuf>,
     pub writable: bool,
     pub generation: u64,
     pub data: T,
 }
 
 impl<T: Default + DeserializeOwned + Serialize> Store<T> {
-    pub fn open(path: PathBuf) -> (Self, Option<String>) {
+    pub fn open(path: PathBuf, private: bool) -> (Self, Option<String>) {
         let result = match fs::read(&path) {
             Ok(data) => serde_json::from_slice(&data).context("Invalid JSON"),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(T::default()),
@@ -197,8 +218,8 @@ impl<T: Default + DeserializeOwned + Serialize> Store<T> {
             )
         });
         let store = Self {
-            path,
-            writable: result.is_ok(),
+            path: (!private).then_some(path),
+            writable: private || result.is_ok(),
             generation: 0,
             data: result.unwrap_or_default(),
         };
@@ -207,13 +228,16 @@ impl<T: Default + DeserializeOwned + Serialize> Store<T> {
     }
 
     pub fn save(&mut self, data: T) -> Result<()> {
-        ensure!(
-            self.writable,
-            "Repair {} and restart Janua before editing",
-            self.path.display()
-        );
+        if let Some(path) = &self.path {
+            ensure!(
+                self.writable,
+                "Repair {} and restart Janua before editing",
+                path.display()
+            );
 
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&data)?)?;
+            write_atomic(path, &serde_json::to_vec_pretty(&data)?)?;
+        }
+
         self.data = data;
         self.generation += 1;
 

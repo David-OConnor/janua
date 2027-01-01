@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 
 use super::{
-    BookmarkUi, Bookmarks, Browser, Icon, Item, Location, TabTarget, Transfer, columns, icons,
-    item_icon, menu_style,
+    BookmarkUi, Bookmarks, Browser, Icon, Item, Location, Transfer, columns, icons, item_icon,
+    menu_style,
 };
 use crate::{
     bookmarks::Dates,
@@ -131,7 +131,7 @@ impl Clipboard {
 
 enum Action {
     Browse(Location),
-    Open(TabTarget),
+    Open,
     SelectAll,
     Edit,
     Remove,
@@ -310,13 +310,12 @@ impl BookmarkUi {
             }
 
             let paste = || Action::Paste(self.paste_folder().clone());
-            let open = Action::Open(TabTarget::Current);
             for (modifiers, key, action) in [
                 (Modifiers::COMMAND, Key::A, Action::SelectAll),
                 (Modifiers::COMMAND, Key::X, Action::Cut),
                 (Modifiers::COMMAND, Key::C, Action::Copy),
                 (Modifiers::COMMAND, Key::V, paste()),
-                (Modifiers::NONE, Key::Enter, open),
+                (Modifiers::NONE, Key::Enter, Action::Open),
                 (Modifiers::NONE, Key::Delete, Action::Remove),
                 (Modifiers::NONE, Key::F2, Action::Edit),
             ] {
@@ -351,13 +350,12 @@ impl BookmarkUi {
             }
         };
 
-        let selected = self.selection.locations.len();
         let current = count_links(data.entries(&self.folder));
         let path = self.folder.label(data);
         let noun = |count| if count == 1 { "bookmark" } else { "bookmarks" };
 
         format!(
-            "{selected} selected   ·   {total} {} total.  {current} {} in {path}",
+            "{total} {} total.  {current} {} in {path}",
             noun(total),
             noun(current)
         )
@@ -382,12 +380,7 @@ impl BookmarkUi {
                     self.clipboard.is_some(),
                     Action::Paste(self.paste_folder().clone()),
                 ),
-                (
-                    "Open",
-                    "Open (Enter)",
-                    editable,
-                    Action::Open(TabTarget::Current),
-                ),
+                ("Open", "Open (Enter)", editable, Action::Open),
                 ("Edit", "Edit (F2)", editable, Action::Edit),
                 ("Remove", "Remove (Delete)", any, Action::Remove),
             ] {
@@ -422,7 +415,8 @@ impl BookmarkUi {
                 }
             }
 
-            ui.add(egui::Label::new(egui::RichText::new(summary).weak()).truncate());
+            ui.weak(format!("{} selected   · ", self.selection.locations.len()));
+            ui.add(egui::Label::new(egui::RichText::new(summary).strong()).truncate());
         });
     }
 
@@ -441,7 +435,7 @@ impl BookmarkUi {
             if let Some(item) = item {
                 if self.selection.single().is_some() && !matches!(item, Item::Separator) {
                     if ui.button("Open").clicked() {
-                        *action = Some(Action::Open(TabTarget::Current));
+                        *action = Some(Action::Open);
                     }
                     if ui.button("Edit…").clicked() {
                         *action = Some(Action::Edit);
@@ -675,11 +669,11 @@ impl BookmarkUi {
             self.selection.click(rows, index, modifiers);
             self.status = None;
             if hit.double_clicked() && !modifiers.command && !modifiers.shift {
-                *action = Some(Action::Open(TabTarget::Current));
+                *action = Some(Action::Open);
             }
         } else if hit.middle_clicked() {
             self.selection.click(rows, index, Modifiers::NONE);
-            *action = Some(Action::Open(TabTarget::NewFromBookmark));
+            *action = Some(Action::Open);
         } else if (dragging || hit.secondary_clicked())
             && (self.selection.sidebar || !self.selection.locations.contains(loc))
         {
@@ -808,22 +802,8 @@ impl BookmarkUi {
 }
 
 fn scroll_while_dragging(ui: &Ui) {
-    if !DragAndDrop::has_payload_of_type::<BookmarkDrag>(ui.ctx())
-        || !ui.rect_contains_pointer(ui.clip_rect())
-    {
-        return;
-    }
-
-    let Some(pos) = ui.ctx().pointer_interact_pos() else {
-        return;
-    };
-
-    let clip = ui.clip_rect();
-    let dt = ui.input(|i| i.stable_dt.min(0.05));
-    if pos.y < clip.top() + ROW_HEIGHT {
-        ui.scroll_with_delta(vec2(0., 420. * dt));
-    } else if pos.y > clip.bottom() - ROW_HEIGHT {
-        ui.scroll_with_delta(vec2(0., -420. * dt));
+    if DragAndDrop::has_payload_of_type::<BookmarkDrag>(ui.ctx()) {
+        super::scroll_while_dragging(ui, ROW_HEIGHT);
     }
 }
 
@@ -881,7 +861,11 @@ fn draw_row(ui: &Ui, hit: &Response, item: &Item, selected: bool, cut: bool, ind
 }
 
 impl Browser {
-    pub(super) fn manager(&mut self, ui: &mut Ui, open: &mut Option<(String, TabTarget)>) {
+    pub(super) fn manager(&mut self, ui: &mut Ui, open: &mut Option<String>) {
+        if self.private {
+            ui.colored_label(palette(ui).muted, super::PRIVATE_NOTICE);
+        }
+
         let state = &mut self.bookmark_ui;
         let data = &self.bookmarks.data;
         let typing = state.controls(ui, data);
@@ -929,15 +913,13 @@ impl Browser {
                 state.selection.locations = rows.iter().map(|(loc, _)| loc.clone()).collect();
                 state.selection.anchor = rows.first().map(|(loc, _)| loc.clone());
             }
-            Action::Open(target) => {
+            Action::Open => {
                 let Some(loc) = state.selection.single() else {
                     return;
                 };
 
                 match data.item(loc) {
-                    Some(Item::Link(link)) => {
-                        *open = Some((link.url.clone(), target));
-                    }
+                    Some(Item::Link(link)) => *open = Some(link.url.clone()),
                     Some(Item::Folder { .. }) => state.show_folder(loc.clone()),
                     _ => {}
                 }

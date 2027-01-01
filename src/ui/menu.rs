@@ -4,8 +4,8 @@ use eframe::egui::{
 };
 
 use super::{
-    Browser, TabTarget,
-    bookmarks::{BookmarkUi, bookmark_click},
+    Browser,
+    bookmarks::{BookmarkAction, BookmarkDrag, BookmarkUi, scroll_while_dragging},
     icons::{self, Icon},
 };
 use crate::{
@@ -33,7 +33,7 @@ pub(super) fn folder_menu(
     offset: usize,
     menu_top: f32,
     state: &mut BookmarkUi,
-    open: &mut Option<(String, TabTarget)>,
+    action: &mut Option<BookmarkAction>,
 ) {
     const SCROLL_ID: &str = "bookmarks";
 
@@ -85,64 +85,90 @@ pub(super) fn folder_menu(
         }
     }
 
+    let drag = BookmarkDrag::in_folder(ui.ctx(), parent);
     scroll.show_rows(&mut list, height, items.len(), |ui, rows| {
+        if drag.is_some() {
+            scroll_while_dragging(ui, height);
+        }
+
         for i in rows {
             if ui.next_widget_position().y >= ui.clip_rect().bottom() {
                 break;
             }
 
-            match &items[i] {
+            let index = offset + i;
+            let item = &items[i];
+            let hit = match item {
                 Item::Link(link) => {
                     let icon = link
                         .icon
                         .as_ref()
                         .and_then(|icon| icon.texture(ui.ctx()))
                         .map(|texture| egui::Image::new((texture.id(), vec2(16., 16.))));
-                    let hit = ui
-                        .add(
-                            Button::opt_image_and_text(icon, Some(link.name.as_str().into()))
-                                .truncate(),
-                        )
-                        .on_hover_text(&link.url);
 
-                    state.context_click(&hit, parent, offset + i);
-                    if let Some(target) = bookmark_click(&hit) {
-                        *open = Some((link.url.clone(), target));
-                        ui.close();
-                    }
-                }
-                // egui checks submenu hover against the unclipped row.
-                Item::Folder { title, .. } if over_arrow => {
-                    ui.add(egui::menu::SubMenuButton::new(title).button);
+                    ui.add(
+                        Button::opt_image_and_text(icon, Some(link.name.as_str().into()))
+                            .sense(Sense::click_and_drag())
+                            .truncate(),
+                    )
                 }
                 Item::Folder {
                     title, children, ..
                 } => {
-                    let hit = ui
-                        .menu_button(title, |ui| {
-                            folder_menu(
-                                ui,
-                                children,
-                                &parent.child(offset + i),
-                                0,
-                                menu_top,
-                                state,
-                                open,
-                            );
-                        })
-                        .response
-                        .on_hover_text(title);
-                    state.context_click(&hit, parent, offset + i);
+                    let mut submenu = egui::menu::SubMenuButton::new(title);
+                    submenu.button = submenu.button.sense(Sense::click_and_drag());
+
+                    // Submenu hover ignores clipping and active drags.
+                    if over_arrow || drag.is_some() {
+                        ui.add(submenu.button)
+                    } else {
+                        submenu
+                            .ui(ui, |ui| {
+                                folder_menu(
+                                    ui,
+                                    children,
+                                    &parent.child(index),
+                                    0,
+                                    menu_top,
+                                    state,
+                                    action,
+                                );
+                            })
+                            .0
+                    }
                 }
                 Item::Separator => {
-                    let (rect, _) =
+                    let (rect, hit) =
                         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                     ui.painter().hline(
                         rect.x_range(),
                         rect.center().y,
                         ui.visuals().widgets.noninteractive.bg_stroke,
                     );
+
+                    hit
                 }
+            };
+
+            let row = hit.rect.expand2(vec2(0., gap / 2.));
+            if let Some(drag) = &drag
+                && !over_arrow
+                && ui.rect_contains_pointer(row)
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let (slot, line) = if drag.before(index, pointer.y - row.center().y) {
+                    (index, [row.left_top(), row.right_top()])
+                } else {
+                    (index + 1, [row.left_bottom(), row.right_bottom()])
+                };
+                *action = drag.drop_at(ui, slot, line);
+            }
+
+            if !matches!(item, Item::Separator)
+                && let Some(open) = state.item_response(hit, item, parent, index)
+            {
+                *action = Some(open);
+                ui.close();
             }
         }
     });
@@ -179,6 +205,13 @@ impl Browser {
                 .clicked()
             {
                 self.new_tab();
+                ui.close();
+            }
+            if ui
+                .add(Button::new("New private window").shortcut_text("Ctrl+Shift+N"))
+                .clicked()
+            {
+                self.open_private_window(None);
                 ui.close();
             }
             if ui
@@ -283,7 +316,7 @@ impl Browser {
             }
         });
 
-        let mut open = None;
+        let mut action = None;
         let menu_top = ui.next_widget_position().y;
         ui.menu_button("Bookmarks bar", |ui| {
             folder_menu(
@@ -293,7 +326,7 @@ impl Browser {
                 0,
                 menu_top,
                 &mut self.bookmark_ui,
-                &mut open,
+                &mut action,
             );
         });
         if !self.bookmarks.data.menu.is_empty() {
@@ -305,12 +338,10 @@ impl Browser {
                 0,
                 ui.next_widget_position().y,
                 &mut self.bookmark_ui,
-                &mut open,
+                &mut action,
             );
         }
 
-        if let Some((url, target)) = open {
-            self.open_bookmark(ui.ctx(), &url, target);
-        }
+        self.bookmark_action(ui.ctx(), action);
     }
 }

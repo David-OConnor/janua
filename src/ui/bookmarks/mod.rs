@@ -5,13 +5,13 @@ mod picker;
 mod view;
 mod window;
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, fs, path::Path, sync::Arc};
 
 use anyhow::Result;
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Id, Key, Layout, Modal, Popup,
-    PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, Sense, Ui, ViewportBuilder,
-    vec2,
+    self, Align, Align2, Color32, Context, CursorIcon, DragAndDrop, FontId, Id, Key, Layout, Modal,
+    PointerButton, Popup, PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, Sense,
+    Ui, ViewportBuilder, pos2, vec2,
 };
 use rfd::FileDialog;
 use url::Url;
@@ -28,6 +28,8 @@ use crate::{
     profile::{BookmarksBar, write_atomic},
     ui::theme::palette,
 };
+
+const PRIVATE_NOTICE: &str = "Bookmark changes last only in this private window.";
 
 struct Editor {
     original: Option<Location>,
@@ -90,8 +92,38 @@ enum Transfer {
     Export,
 }
 
-pub(super) fn bookmark_click(hit: &Response) -> Option<TabTarget> {
-    TabTarget::for_click(hit, TabTarget::NewFromBookmark)
+pub(super) enum BookmarkAction {
+    Open(String, TabTarget),
+    Reorder(Location, Location),
+}
+
+pub(super) struct BookmarkDrag {
+    parent: Location,
+    index: usize,
+}
+
+impl BookmarkDrag {
+    pub(super) fn in_folder(ctx: &Context, parent: &Location) -> Option<Arc<Self>> {
+        DragAndDrop::payload::<Self>(ctx).filter(|drag| &drag.parent == parent)
+    }
+
+    // At the midpoint, move past the neighbor in the direction of the drag.
+    pub(super) fn before(&self, index: usize, offset_from_center: f32) -> bool {
+        offset_from_center < 0. || (offset_from_center == 0. && index < self.index)
+    }
+
+    pub(super) fn drop_at(&self, ui: &Ui, slot: usize, line: [Pos2; 2]) -> Option<BookmarkAction> {
+        if slot == self.index || slot == self.index + 1 {
+            return None;
+        }
+
+        ui.painter().line_segment(line, (2., palette(ui).blue));
+        ui.ctx().set_cursor_icon(CursorIcon::Move);
+
+        ui.input(|i| i.pointer.primary_released()).then(|| {
+            BookmarkAction::Reorder(self.parent.child(self.index), self.parent.child(slot))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -125,18 +157,54 @@ impl BookmarkUi {
         self.context.is_some() || self.editor.is_some() || self.remove.is_some()
     }
 
-    pub(super) fn context_click(&mut self, hit: &Response, parent: &Location, index: usize) {
-        if !hit.secondary_clicked() {
-            return;
+    pub(super) fn item_response(
+        &mut self,
+        hit: Response,
+        item: &Item,
+        parent: &Location,
+        index: usize,
+    ) -> Option<BookmarkAction> {
+        if hit.dragged() {
+            if hit.drag_started_by(PointerButton::Primary) && !self.editing() && !self.manager_popup
+            {
+                hit.dnd_set_drag_payload(BookmarkDrag {
+                    parent: parent.clone(),
+                    index,
+                });
+            }
+
+            return None;
         }
 
-        if self.manager_prompt {
-            self.open_manager(&hit.ctx);
-            return;
+        if hit.secondary_clicked() {
+            if self.manager_prompt {
+                self.open_manager(&hit.ctx);
+            } else {
+                let pos = hit.interact_pointer_pos().unwrap_or(hit.rect.center());
+                self.context = Some((parent.child(index), pos));
+            }
+        } else if let Item::Link(link) = item
+            && let Some(target) = TabTarget::for_click(&hit, TabTarget::NewFromBookmark)
+        {
+            return Some(BookmarkAction::Open(link.url.clone(), target));
         }
 
-        let pos = hit.interact_pointer_pos().unwrap_or(hit.rect.center());
-        self.context = Some((parent.child(index), pos));
+        hit.on_hover_text(item.url().unwrap_or_else(|| item.name()));
+
+        None
+    }
+
+    fn item_moved(&mut self, source: &Location, destination: &Location) {
+        let sources = std::slice::from_ref(source);
+        self.relocate_folders(sources, Some(destination));
+        if let Some(moved) = self.folder.clone().relocated(sources, Some(destination))
+            && moved != self.folder
+        {
+            self.folder = moved;
+            self.layout.restore_items = true;
+        }
+
+        self.reset_positions();
     }
 
     fn new_bookmark(&mut self, parent: Location) {
@@ -211,6 +279,27 @@ impl Browser {
         Ok(())
     }
 
+    pub(super) fn bookmark_action(&mut self, ctx: &Context, action: Option<BookmarkAction>) {
+        match action {
+            Some(BookmarkAction::Open(url, target)) => self.open_bookmark(ctx, &url, target),
+            Some(BookmarkAction::Reorder(source, slot)) => {
+                if let Err(err) = self.reorder_bookmark(source, slot) {
+                    self.error = Some(format!("Could not reorder bookmarks. {err:#}"));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn reorder_bookmark(&mut self, source: Location, slot: Location) -> Result<()> {
+        let mut data = self.bookmarks.data.clone();
+        let destination = data.move_items(std::slice::from_ref(&source), slot)?;
+        self.save_bookmarks(data)?;
+        self.bookmark_ui.item_moved(&source, &destination);
+
+        Ok(())
+    }
+
     pub(super) fn remember_favicon(&mut self, index: usize) {
         let tab = &mut self.tabs[index];
         let Some(icon) = &tab.favicon else { return };
@@ -256,17 +345,14 @@ impl Browser {
 
     pub(super) fn open_bookmark(&mut self, ctx: &Context, url: &str, target: TabTarget) {
         if let Some(index) = self.navigate_url(ctx, url, target)
+            && !self.private
             && self.tabs[index].url == url
         {
             self.tabs[index].pending_bookmark = Some(url.to_owned());
         }
     }
 
-    fn open_bookmark_window(&mut self, ctx: &Context, url: &str, private: bool) -> Result<()> {
-        if private {
-            return super::window::open_private(url);
-        }
-
+    fn open_bookmark_window(&mut self, ctx: &Context, url: &str) -> Result<()> {
         let url = Url::parse(&saved_url(url)?)?;
         self.record_bookmark_access(url.as_str());
         self.engine(ctx)
@@ -290,24 +376,25 @@ impl Browser {
 
         let (visible, overflow) = bar_layout(ui, rect, items);
         let menu_top = rect.bottom();
-        let mut open = None;
+        let mut action = None;
         for (i, &r) in visible.iter().enumerate() {
             let item = &items[i];
-            let tooltip = match item {
-                Item::Link(link) => &link.url,
-                Item::Folder { title, .. } => title,
-                Item::Separator => {
-                    ui.painter().vline(
-                        r.center().x,
-                        r.y_range(),
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                    continue;
-                }
-            };
+            if matches!(item, Item::Separator) {
+                ui.painter().vline(
+                    r.center().x,
+                    r.y_range(),
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                continue;
+            }
 
-            let response = ui.interact(r, ui.scope_id().with(("bookmark", i)), Sense::click());
-            if response.hovered() {
+            let id = ui.scope_id().with(("bookmark", i));
+            let hit = ui.interact(r, id, Sense::click_and_drag());
+            if hit.drag_started_by(PointerButton::Primary) {
+                Popup::close_all(ui.ctx());
+            }
+
+            if hit.hovered() || hit.dragged() {
                 ui.painter().rect_filled(r, 5, palette(ui).line);
             }
             item_icon(ui, item, r.left_center() + vec2(11., 0.));
@@ -318,34 +405,27 @@ impl Browser {
                 palette(ui).ink,
             );
 
-            match item {
-                Item::Link(link) => {
-                    if let Some(target) = bookmark_click(&response) {
-                        open = Some((link.url.clone(), target));
-                    }
-                }
-                Item::Folder { children, .. } => {
-                    Popup::menu(&response)
-                        .id(response.id.with("folder"))
-                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                        .style(menu_style)
-                        .show(|ui| {
-                            folder_menu(
-                                ui,
-                                children,
-                                &Location::BAR.child(i),
-                                0,
-                                menu_top,
-                                &mut self.bookmark_ui,
-                                &mut open,
-                            );
-                        });
-                }
-                _ => {}
+            if let Item::Folder { children, .. } = item {
+                Popup::menu(&hit)
+                    .id(id.with("folder"))
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .style(menu_style)
+                    .show(|ui| {
+                        folder_menu(
+                            ui,
+                            children,
+                            &Location::BAR.child(i),
+                            0,
+                            menu_top,
+                            &mut self.bookmark_ui,
+                            &mut action,
+                        );
+                    });
             }
 
-            self.bookmark_ui.context_click(&response, &Location::BAR, i);
-            response.on_hover_text(tooltip);
+            if let Some(open) = self.bookmark_ui.item_response(hit, item, &Location::BAR, i) {
+                action = Some(open);
+            }
         }
 
         if let Some(rect) = overflow {
@@ -364,14 +444,29 @@ impl Browser {
                         items.len() - hidden.len(),
                         menu_top,
                         &mut self.bookmark_ui,
-                        &mut open,
+                        &mut action,
                     );
                 });
         }
 
-        if let Some((url, target)) = open {
-            self.open_bookmark(ui.ctx(), &url, target);
+        let strip = rect.with_max_x(overflow.map_or(rect.right(), |button| button.left()));
+        if let Some(drag) = BookmarkDrag::in_folder(ui.ctx(), &Location::BAR)
+            && let Some(last) = visible.last()
+            && ui.rect_contains_pointer(strip)
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            let slot = visible
+                .iter()
+                .enumerate()
+                .position(|(i, r)| drag.before(i, pointer.x - r.center().x))
+                .unwrap_or(visible.len());
+            let x = visible
+                .get(slot)
+                .map_or(last.right() + BAR_GAP / 2., |r| r.left() - BAR_GAP / 2.);
+            action = drag.drop_at(ui, slot, [pos2(x, last.top()), pos2(x, last.bottom())]);
         }
+
+        self.bookmark_action(ui.ctx(), action);
     }
 
     fn bookmark_context_menu(&mut self, ui: &Ui, location: Location, pos: Pos2) {
@@ -405,7 +500,7 @@ impl Browser {
                     tab = Some(link.url.clone());
                     ui.close();
                 }
-                if ui.button("Open in New Window").clicked() {
+                if !self.private && ui.button("Open in New Window").clicked() {
                     window = Some((link.url.clone(), false));
                     ui.close();
                 }
@@ -465,7 +560,9 @@ impl Browser {
         } else if let Some(url) = tab {
             self.open_bookmark(ctx, &url, TabTarget::NewFromBookmark);
         } else if let Some((url, private)) = window {
-            if let Err(err) = self.open_bookmark_window(ctx, &url, private) {
+            if private {
+                self.open_private_window(Some(&url));
+            } else if let Err(err) = self.open_bookmark_window(ctx, &url) {
                 self.error = Some(format!("Could not open window. {err:#}"));
             }
         } else if open {
@@ -585,6 +682,24 @@ impl Browser {
     }
 }
 
+pub(super) fn scroll_while_dragging(ui: &Ui, row_height: f32) {
+    let clip = ui.clip_rect();
+    if !ui.rect_contains_pointer(clip) {
+        return;
+    }
+
+    let Some(pos) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+
+    let dt = ui.input(|i| i.stable_dt.min(0.05));
+    if pos.y < clip.top() + row_height {
+        ui.scroll_with_delta(vec2(0., 420. * dt));
+    } else if pos.y > clip.bottom() - row_height {
+        ui.scroll_with_delta(vec2(0., -420. * dt));
+    }
+}
+
 fn skip_separators(mut items: &[Item]) -> &[Item] {
     while let [Item::Separator, rest @ ..] = items {
         items = rest;
@@ -593,9 +708,9 @@ fn skip_separators(mut items: &[Item]) -> &[Item] {
     items
 }
 
-fn bar_layout(ui: &Ui, rect: Rect, items: &[Item]) -> (Vec<Rect>, Option<Rect>) {
-    const GAP: f32 = 4.;
+const BAR_GAP: f32 = 4.;
 
+fn bar_layout(ui: &Ui, rect: Rect, items: &[Item]) -> (Vec<Rect>, Option<Rect>) {
     let bar = rect.shrink2(vec2(9., 3.));
     let mut visible = Vec::new();
     let mut x = bar.left();
@@ -619,13 +734,13 @@ fn bar_layout(ui: &Ui, rect: Rect, items: &[Item]) -> (Vec<Rect>, Option<Rect>) 
 
             // Reserve the button only once we know the full row won't fit.
             let button = bar.with_min_x(bar.right() - 26.);
-            visible.retain(|r: &Rect| r.right() + GAP <= button.left());
+            visible.retain(|r: &Rect| r.right() + BAR_GAP <= button.left());
 
             return (visible, Some(button));
         }
 
         visible.push(bar.with_min_x(x).with_max_x(x + width));
-        x += width + GAP;
+        x += width + BAR_GAP;
     }
 
     (visible, None)

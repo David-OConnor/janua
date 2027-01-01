@@ -267,6 +267,10 @@ impl Browser {
             ui.add_space(24.);
             centered(ui, width, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.;
+                if self.private && !matches!(self.settings.page, Page::Sync | Page::Updates) {
+                    ui.colored_label(palette(ui).muted, "Preferences apply only to this private window.");
+                }
+
                 let mut found = false;
                 for (page, _) in pages {
                     if query.is_empty() && self.settings.page != page {

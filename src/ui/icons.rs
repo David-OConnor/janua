@@ -28,6 +28,7 @@ pub(super) enum Icon {
     Downloads,
     Memory,
     Muted,
+    Private,
     Shield,
     Extensions,
     Key,
@@ -216,6 +217,18 @@ pub(super) fn draw(p: &Painter, center: Pos2, icon: Icon, color: Color32, scale:
                     line([at(6.5 * side, pin), at(9. * side, pin)]);
                 }
             }
+        }
+        Icon::Private => {
+            p.add(Shape::convex_polygon(
+                vec![at(-6., -2.5), at(-4., -8.), at(4., -8.), at(6., -2.5)],
+                color,
+                Stroke::NONE,
+            ));
+            line([at(-9., -0.5), at(9., -0.5)]);
+            for x in [-4.5, 4.5] {
+                p.circle_stroke(at(x, 5.), 3. * scale, stroke);
+            }
+            line([at(-1.5, 4.5), at(1.5, 4.5)]);
         }
         Icon::Shield => {
             p.add(Shape::closed_line(

@@ -23,17 +23,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut args = env::args().skip(1);
     let (url, temporary) = match args.next() {
-        Some(flag) if flag == "--private" => (args.next(), Some(tempfile::tempdir()?)),
+        Some(flag) if flag == "--private" => (args.next(), Some(profile::private_dir()?)),
         url => (url, None),
     };
 
-    let private = temporary.is_some();
-    let profile = match (&temporary, env::var_os("JANUA_PROFILE")) {
-        (Some(dir), _) => dir.path().to_owned(),
-        (None, Some(dir)) => path::absolute(dir)?,
-        (None, None) => dirs::data_local_dir()
+    let regular = match env::var_os("JANUA_PROFILE") {
+        Some(dir) => path::absolute(dir)?,
+        None => dirs::data_local_dir()
             .ok_or("No local data directory")?
             .join("Janua"),
+    };
+    let (profile, inherit_from) = match &temporary {
+        Some(dir) => (dir.path().to_owned(), Some(regular)),
+        None => (regular, None),
     };
 
     fs::create_dir_all(&profile)?;
@@ -76,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 style.spacing.scroll.foreground_color = true;
             });
             let icon = ctx.load_texture("janua", logo, TextureOptions::LINEAR);
-            let app = ui::Browser::new(cc, profile, icon, url, private);
+            let app = ui::Browser::new(cc, profile, icon, url, inherit_from);
 
             Ok(Box::new(app))
         }),

@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 
 use super::{
+    Browser,
     icons::{self, Icon},
     menu,
 };
@@ -21,16 +22,28 @@ pub(super) const TAB_GAP: std::ops::Range<f32> = menu::MENU_RIGHT..menu::MENU_RI
 // Keep a drag target even when the tabs overflow.
 pub(super) const RESERVED_WIDTH: f32 = 3. * BUTTON_WIDTH + 34.;
 
-pub(super) fn open_private(url: &str) -> Result<()> {
-    let url = saved_url(url)?;
+impl Browser {
+    pub(super) fn open_private_window(&mut self, url: Option<&str>) {
+        if let Err(err) = open_private(url) {
+            self.error = Some(format!("Could not open private window. {err:#}"));
+        }
+    }
+}
+
+fn open_private(url: Option<&str>) -> Result<()> {
     let mut cmd = Command::new(env::current_exe()?);
+    cmd.arg("--private");
+    if let Some(url) = url {
+        cmd.arg(saved_url(url)?);
+    }
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd.arg("--private").arg(url).spawn()?;
+    let mut child = cmd.spawn()?;
     std::thread::spawn(move || child.wait());
 
     Ok(())

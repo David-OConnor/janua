@@ -257,7 +257,7 @@ fn connect(
         }
     } else {
         // The Hub's generated profile name can exceed its socket path limit.
-        temporary = tempfile::tempdir()?;
+        temporary = crate::profile::private_dir()?;
         cmd.arg("--profile-path")
             .arg(temporary.path())
             .arg("--disable-http-disk-cache");

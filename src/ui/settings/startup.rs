@@ -19,7 +19,8 @@ const HISTORY: &str = "Bookmarks and history";
 
 impl Browser {
     pub(super) fn startup_page(&mut self, ui: &mut Ui, query: &str) -> bool {
-        let restore = RESTORE.to_lowercase().contains(query) || "pinned session".contains(query);
+        let restore = !self.private
+            && (RESTORE.to_lowercase().contains(query) || "pinned session".contains(query));
         let url = NEW_TAB.to_lowercase().contains(query) || "home page".contains(query);
         let languages = LANGUAGES.to_lowercase().contains(query);
         let scroll =
@@ -28,15 +29,16 @@ impl Browser {
             "focus foreground background middle click middle-click ctrl-click".contains(query);
         let bookmarks = focus || BOOKMARK_TABS.to_lowercase().contains(query);
         let links = focus || LINK_TABS.to_lowercase().contains(query);
-        let autocomplete = [
-            AUTOCOMPLETE,
-            RECENCY,
-            BOOKMARKS,
-            HISTORY,
-            "address bar suggestions days",
-        ]
-        .iter()
-        .any(|label| label.to_lowercase().contains(query));
+        let autocomplete = !self.private
+            && [
+                AUTOCOMPLETE,
+                RECENCY,
+                BOOKMARKS,
+                HISTORY,
+                "address bar suggestions days",
+            ]
+            .iter()
+            .any(|label| label.to_lowercase().contains(query));
         let show_browsing = languages || scroll || bookmarks || links || autocomplete;
 
         if !restore && !url && !show_browsing {

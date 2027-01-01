@@ -462,7 +462,7 @@ impl Browser {
         };
 
         if let Some(i) = close {
-            self.close(i);
+            self.close(ui.ctx(), i);
         } else if let Some(i) = pin {
             self.toggle_pin(i);
         } else if let Some(drag) = reorder {
@@ -532,6 +532,8 @@ impl Browser {
         let p = ui.painter();
         let fill = if active {
             colors.bar
+        } else if self.private {
+            Color32::from_white_alpha(if hit.hovered() { 44 } else { 20 })
         } else if hit.hovered() {
             Color32::from_rgb(51, 78, 111)
         } else {

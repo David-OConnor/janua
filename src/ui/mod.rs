@@ -171,13 +171,19 @@ impl Browser {
         profile: PathBuf,
         icon: TextureHandle,
         url: Option<String>,
-        private: bool,
+        inherit_from: Option<PathBuf>,
     ) -> Self {
         let ctx = &cc.egui_ctx;
-        let (bookmarks, error) = Store::open(profile.join("bookmarks.json"));
+        let private = inherit_from.is_some();
+        let source = inherit_from.as_ref().unwrap_or(&profile);
+        let (bookmarks, error) = Store::open(source.join("bookmarks.json"), private);
         let bookmark_ui = bookmarks::BookmarkUi::load(cc.storage, &bookmarks.data);
-        let (preferences, prefs_error) =
-            Store::<Preferences>::open(profile.join("preferences.json"));
+        let (mut preferences, prefs_error) =
+            Store::<Preferences>::open(source.join("preferences.json"), private);
+        if private {
+            preferences.data = preferences.data.for_private_window();
+        }
+
         ctx.set_theme(preferences.data.appearance.interface);
         let sync = settings::SyncUi::new(&profile, private, preferences.data.sync_schedule);
         let mut browser = Self {
@@ -343,7 +349,12 @@ impl Browser {
         index
     }
 
-    fn close(&mut self, index: usize) {
+    fn close(&mut self, ctx: &Context, index: usize) {
+        if self.private && self.tabs.len() == 1 {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+
         self.tabs_changed = true;
         let tab = self.tabs.remove(index);
 
@@ -476,8 +487,12 @@ impl Browser {
     }
 
     fn save_tabs(&mut self, restore: bool) {
-        let prefs = self.with_tabs(self.preferences.data.clone(), restore);
         self.tabs_changed = false;
+        if self.private {
+            return;
+        }
+
+        let prefs = self.with_tabs(self.preferences.data.clone(), restore);
         self.save_preferences(prefs);
     }
 
@@ -774,11 +789,7 @@ impl Browser {
                 let index = self.add_tab(self.preferences.data.browsing.focus_link_tabs);
                 self.open(ctx, index, url, navigation);
             }
-            Event::OpenPrivateWindow(url) => {
-                if let Err(err) = window::open_private(&url) {
-                    self.error = Some(format!("Could not open private window. {err:#}"));
-                }
-            }
+            Event::OpenPrivateWindow(url) => self.open_private_window(Some(&url)),
             Event::Adopt { view, opener } if self.by_view(view).is_none() => {
                 let activate = opener.is_some()
                     && (opener == self.extensions.manager_view()
@@ -843,7 +854,7 @@ impl Browser {
                 self.error = Some("The extension manager stopped.".into());
             }
             Event::Close(view) => {
-                self.remove_view(view);
+                self.remove_view(ctx, view);
             }
             Event::UnloadReady(view) => self.unload_tab(view),
             Event::Discard(view, generation) => {
@@ -1042,10 +1053,13 @@ impl Browser {
             Event::Favicon(view, favicon) => {
                 if let Some(i) = self.by_view(view) {
                     self.tabs[i].favicon = favicon.and_then(Favicon::from_tab);
+                    if self.private {
+                        return;
+                    }
+
                     self.remember_favicon(i);
                     let tab = &self.tabs[i];
-                    if !self.private
-                        && let Some(icon) = &tab.favicon
+                    if let Some(icon) = &tab.favicon
                         && let Err(err) = self.history.set_icon(&tab.url, icon)
                     {
                         self.error = Some(format!("Could not save history icon. {err}"));
@@ -1085,7 +1099,7 @@ impl Browser {
                         self.tabs[i].login = None;
                         self.tabs[i].find = Default::default();
                     }
-                } else if crashed && self.remove_view(view).is_some() {
+                } else if crashed && self.remove_view(ctx, view).is_some() {
                     self.error = Some("The extension popup stopped.".into());
                 }
             }
@@ -1140,13 +1154,15 @@ impl Browser {
             self.clear_data_settings(ctx);
         } else if ctrl(Key::L) || take(Modifiers::NONE, Key::F6) {
             self.focus_address = true;
+        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::N) {
+            self.open_private_window(None);
         } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
             self.reopen(ctx, 0);
         } else if ctrl(Key::T) {
             self.new_tab();
         } else if ctrl(Key::W) || matches!(mouse, Some((PointerButton::Extra1, _))) {
             if self.active >= self.pinned {
-                self.close(self.active);
+                self.close(ctx, self.active);
             }
         } else if let Some((PointerButton::Extra2, pos)) = mouse {
             if !self.closed.is_empty() {

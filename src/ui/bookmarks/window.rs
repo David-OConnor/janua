@@ -120,11 +120,10 @@ impl Browser {
         }
 
         // Navigate with the browser's focus and display scale.
-        if let Some((url, target)) = open {
-            let activate =
-                target == TabTarget::Current || self.preferences.data.browsing.focus_bookmark_tabs;
-            self.open_bookmark(ctx, &url, target);
-            if activate {
+        if let Some(url) = open {
+            self.open_bookmark(ctx, &url, TabTarget::NewFromBookmark);
+
+            if self.preferences.data.browsing.focus_bookmark_tabs {
                 focus(ctx, ViewportId::ROOT);
             }
         }

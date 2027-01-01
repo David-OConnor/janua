@@ -284,7 +284,7 @@ impl Browser {
                     self.toggle_pin(i);
                 }
             }
-            WindowRequest::Close(view) => self.remove_view(view).ok_or(GONE)?,
+            WindowRequest::Close(view) => self.remove_view(ctx, view).ok_or(GONE)?,
             WindowRequest::RemoveWindow(key) => {
                 self.remove_popup(|window| window.key == key)
                     .ok_or("No such popup window")?;

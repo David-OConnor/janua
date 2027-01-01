@@ -77,6 +77,10 @@ impl Browser {
             .corner_radius(11.)
             .inner_margin(14);
         let response = modal.frame(frame).show(ctx, |ui| {
+            if self.private {
+                ui.colored_label(colors.muted, super::PRIVATE_NOTICE);
+            }
+
             editor.show(
                 ui,
                 &self.bookmarks.data,
@@ -146,16 +150,7 @@ impl Browser {
             && original.split().0 != editor.folder
         {
             let last = folder.child(self.bookmarks.data.entries(&folder).len() - 1);
-            let sources = std::slice::from_ref(original);
-            state.relocate_folders(sources, Some(&last));
-            if let Some(moved) = state.folder.clone().relocated(sources, Some(&last))
-                && moved != state.folder
-            {
-                state.folder = moved;
-                state.layout.restore_items = true;
-            }
-
-            state.reset_positions();
+            state.item_moved(original, &last);
         }
 
         if state.manager_prompt {

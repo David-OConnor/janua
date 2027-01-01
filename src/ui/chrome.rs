@@ -18,6 +18,7 @@ use crate::{
 };
 
 const NAVY: Color32 = Color32::from_rgb(17, 39, 71);
+const PURPLE: Color32 = Color32::from_rgb(56, 30, 92);
 
 pub(super) fn caption(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     caption_at_size(ui, rect, text, color, 13.);
@@ -99,13 +100,22 @@ impl Browser {
 
         let mut page = ui.max_rect();
         let title = take_row(&mut page, window::HEIGHT);
-        ui.painter().rect_filled(title, 0, NAVY);
+        let background = if self.private { PURPLE } else { NAVY };
+        ui.painter().rect_filled(title, 0, background);
         self.app_menu(ui, title);
 
         let mut strip = title
             .with_min_x(title.left() + window::TAB_GAP.end)
             .with_max_x(title.right() - window::RESERVED_WIDTH);
         if self.private {
+            icons::draw(
+                ui.painter(),
+                strip.left_center() + vec2(10., 0.),
+                Icon::Private,
+                Color32::WHITE,
+                1.,
+            );
+            strip.min.x += 26.;
             caption(ui, strip, "Private", Color32::WHITE);
             strip.min.x += 54.;
         }
@@ -158,7 +168,7 @@ impl Browser {
             if stacked {
                 self.toolbar(ui, &mut sidebar, true);
             }
-            ui.painter().rect_filled(sidebar, 0, NAVY);
+            ui.painter().rect_filled(sidebar, 0, background);
 
             self.sidebar_hovered =
                 collapsed && appearance.expand_on_hover && self.hovering_tabs(ui, sidebar, overlay);
@@ -172,7 +182,7 @@ impl Browser {
                     .sense(Sense::hover())
                     .show(ui.ctx(), |ui| {
                         ui.set_min_size(overlay.size());
-                        ui.painter().rect_filled(overlay, 0, NAVY);
+                        ui.painter().rect_filled(overlay, 0, background);
                         self.tab_strip(ui, overlay.shrink(6.), true);
                     });
             } else {
@@ -432,19 +442,39 @@ impl Browser {
         if tab.url.is_empty() {
             p.rect_filled(rect, 0, palette(ui).page);
             let center = rect.center() - vec2(0., rect.height() * 0.1);
-            p.image(
-                self.icon.id(),
-                Rect::from_center_size(center - vec2(0., 31.), vec2(76., 76.)),
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                Color32::WHITE,
-            );
+            let logo = center - vec2(0., 31.);
+            if self.private {
+                p.circle_filled(logo, 38., PURPLE);
+                icons::draw(&p, logo, Icon::Private, Color32::WHITE, 2.4);
+            } else {
+                p.image(
+                    self.icon.id(),
+                    Rect::from_center_size(logo, vec2(76., 76.)),
+                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+            }
+
             p.text(
                 center + vec2(0., 36.),
                 Align2::CENTER_CENTER,
-                "Janua",
-                FontId::proportional(32.),
+                if self.private {
+                    "Private browsing"
+                } else {
+                    "Janua"
+                },
+                FontId::proportional(if self.private { 26. } else { 32. }),
                 palette(ui).ink,
             );
+            if self.private {
+                p.text(
+                    center + vec2(0., 82.),
+                    Align2::CENTER_CENTER,
+                    "Janua won’t save your browsing history.\nDownloaded files stay on your device.",
+                    FontId::proportional(14.),
+                    palette(ui).muted,
+                );
+            }
         }
 
         let (Some(view), Some(engine)) = (view, &mut self.engine) else {
@@ -484,7 +514,7 @@ impl Browser {
             );
         }
 
-        if DragAndDrop::has_payload_of_type::<TabGrab>(ctx) {
+        if DragAndDrop::has_any_payload(ctx) {
             return;
         }
 

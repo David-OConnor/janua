@@ -479,7 +479,7 @@ impl Browser {
         self.extensions.menu = None;
 
         let url = match action {
-            Some(TabAction::Close) => return self.close(self.active),
+            Some(TabAction::Close) => return self.close(ui.ctx(), self.active),
             Some(TabAction::Reopen(index)) => return self.reopen(ui.ctx(), index),
             Some(TabAction::Refresh) => return self.act(ui.ctx(), Action::Reload),
             Some(TabAction::Scroll(key)) => return self.input.press_key(engine, view, key),
