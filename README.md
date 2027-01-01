@@ -58,6 +58,10 @@ Press `Tab` to clear and focus the address bar. Type a few characters, then pres
 
 Can select between bookmarks only, or bookmarks and history. Control over how far back in history it looks. "Tab" navigates to the closest match.
 
+### Extensions
+Can search for extensions from *Firefox Addons*, and install/uninstall directly from the settings window.
+
+
 ### Settings and configuration
 We've curated this to focus on what's important, deviating from Ladybird's when appropriate. Of interest, our interface unifies Bookmarks, Extensions, Passwords, and History under Settings, instead of treating these as separate entities. We think this makes the user interface less confusing, as it's all in one place.
 

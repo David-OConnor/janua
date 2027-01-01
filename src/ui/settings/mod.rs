@@ -77,6 +77,7 @@ pub(super) struct SettingsUi {
     custom: Option<SearchEngine>,
     custom_error: Option<String>,
     addons: addons::AddonSearch,
+    extension_settings_height: f32,
     updater: software_manager::Updater,
 }
 
@@ -250,20 +251,24 @@ impl Browser {
             return;
         }
 
-        let width = if self.settings.page == Page::Extensions && query.is_empty() {
+        let show_manager = self.settings.page == Page::Extensions && query.is_empty();
+        let width = if show_manager {
             self.settings.addons.show(&mut content, &self.extensions);
             if self.settings.addons.active() {
                 return;
             }
 
-            self.extension_manager(&mut content, forward, page_keys);
+            let available = content.available_height();
+            let height =
+                (available - self.settings.extension_settings_height).max(available * 0.55);
+            self.extension_manager(&mut content, height, forward, page_keys);
 
             EXTENSIONS_WIDTH
         } else {
             600.
         };
 
-        ScrollArea::vertical().show(&mut content, |ui| {
+        let scroll = ScrollArea::vertical().show(&mut content, |ui| {
             ui.add_space(24.);
             centered(ui, width, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.;
@@ -307,6 +312,12 @@ impl Browser {
                 ui.add_space(16.);
             });
         });
+
+        // Give the manager any space freed by collapsing the developer settings.
+        if show_manager && self.settings.extension_settings_height != scroll.content_size.y.ceil() {
+            self.settings.extension_settings_height = scroll.content_size.y.ceil();
+            ui.ctx().request_discard("Resize the extension manager");
+        }
     }
 
     fn extensions_page(&mut self, ui: &mut Ui, query: &str) -> bool {
@@ -332,7 +343,8 @@ impl Browser {
         }
 
         if developer {
-            section(ui, "Developer extensions", |ui| {
+            let searching = !self.settings.query.trim().is_empty();
+            collapsible_section(ui, "Developer extensions", searching, |ui| {
                 setting(
                     ui,
                     "Load an unpacked extension",
@@ -481,6 +493,14 @@ fn unload_timer(ui: &mut Ui, minutes: &mut u32) {
                 }
             });
     });
+}
+
+fn collapsible_section(ui: &mut Ui, title: &str, default_open: bool, body: impl FnOnce(&mut Ui)) {
+    let label = RichText::new(title).strong().color(palette(ui).ink);
+    egui::CollapsingHeader::new(ui.searchable_text(label))
+        .id_salt(title)
+        .default_open(default_open)
+        .show_unindented(ui, |ui| section(ui, "", body));
 }
 
 fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
