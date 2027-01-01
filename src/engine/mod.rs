@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod downloads;
+mod drag;
 pub mod extensions;
 mod history;
 mod input;
@@ -192,9 +193,16 @@ fn executable() -> PathBuf {
     "ladybird-hub".into()
 }
 
-struct Outgoing {
-    data: Vec<u8>,
-    theme: Option<Vec<u8>>,
+enum Outgoing {
+    Message(Vec<u8>),
+    Theme {
+        data: Vec<u8>,
+        theme: Vec<u8>,
+    },
+    DropFiles {
+        events: [Vec<u8>; 4],
+        files: Vec<PathBuf>,
+    },
 }
 
 pub struct Engine {
@@ -295,7 +303,7 @@ fn connect(
     }
 
     let (mut child, mut reader, mut writer) = platform::spawn(&mut cmd)?;
-    writer.send(&header(SERVER, server::INITIALIZE, 1), None)?;
+    writer.send(&header(SERVER, server::INITIALIZE, 1), &[])?;
 
     drop(cmd);
     loop {
@@ -314,15 +322,35 @@ fn connect(
     let mut history = header(SERVER, server::ADD_WEB_UI_PAGE, 0);
     history.put("history");
     history.put("History");
-    writer.send(&history, None)?;
-    writer.send(&header(SERVER, server::UI_DID_START, 0), None)?;
+    writer.send(&history, &[])?;
+    writer.send(&header(SERVER, server::UI_DID_START, 0), &[])?;
 
     thread::spawn(move || {
         for command in commands {
-            if writer
-                .send(&command.data, command.theme.as_deref())
-                .is_err()
-            {
+            let result = match command {
+                Outgoing::Message(data) => writer.send(&data, &[]),
+                Outgoing::Theme { data, theme } => {
+                    platform::theme(&theme).and_then(|handle| writer.send(&data, &[handle]))
+                }
+                Outgoing::DropFiles { events, files } => {
+                    let handles = match drag::open_files(&files) {
+                        Ok(handles) => handles,
+                        Err(err) => {
+                            let _ = forms.try_send(Event::Notice(format!("{err:#}")));
+                            ctx.request_repaint();
+                            continue;
+                        }
+                    };
+
+                    writer.send(&events[0], &handles).and_then(|_| {
+                        events[1..]
+                            .iter()
+                            .try_for_each(|data| writer.send(data, &[]))
+                    })
+                }
+            };
+
+            if result.is_err() {
                 break;
             }
         }
@@ -429,7 +457,7 @@ impl Engine {
 
     fn send(&self, data: Vec<u8>) {
         // A disconnected sender is reported through the receive side.
-        let _ = self.tx.send(Outgoing { data, theme: None });
+        let _ = self.tx.send(Outgoing::Message(data));
     }
 
     fn view(&self, id: u32, view: u64, args: impl FnOnce(&mut Vec<u8>)) {
@@ -456,10 +484,7 @@ impl Engine {
             self.websites_dark(),
         );
 
-        let _ = self.tx.send(Outgoing {
-            data,
-            theme: Some(theme),
-        });
+        let _ = self.tx.send(Outgoing::Theme { data, theme });
     }
 
     pub fn attach(&mut self, view: u64) {

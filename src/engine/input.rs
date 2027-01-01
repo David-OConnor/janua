@@ -3,14 +3,15 @@ use eframe::egui::{
 };
 
 use super::{
-    Action, Engine, PasteMode,
+    Action, Engine, PasteMode, drag,
     messages::server,
     wire::{self, Wire},
 };
 
 #[derive(Default)]
 pub struct Input {
-    serial: u64,
+    pub(super) serial: u64,
+    pub(super) file_hover: Option<(drag::Target, f64)>,
     buttons: u8,
     position: Option<Pos2>,
     last_click: Option<(f64, Pos2, u8)>,

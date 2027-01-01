@@ -18,7 +18,7 @@ unsafe extern "C" {
     fn fileport_makefd(port: u32) -> i32;
 }
 
-pub(super) fn theme(bytes: &[u8]) -> Result<Attachment> {
+pub(in crate::engine) fn theme(bytes: &[u8]) -> Result<Attachment> {
     // Ladybird requires POSIX shared memory, and rejects regular files.
     let name = CString::new(format!("/janua-{:016x}", rand::random::<u64>()))?;
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
@@ -42,6 +42,10 @@ pub(super) fn theme(bytes: &[u8]) -> Result<Attachment> {
     };
     mapping.copy_from_slice(bytes);
 
+    file_port(file)
+}
+
+pub(in crate::engine) fn file_port(file: File) -> Result<Attachment> {
     let mut port = 0;
     if unsafe { fileport_makeport(file.as_raw_fd(), &mut port) } != 0 {
         return Err(io::Error::last_os_error().into());

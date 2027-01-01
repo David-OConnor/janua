@@ -33,6 +33,7 @@ software_manager = { path = "../software_manager", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
+core-graphics = "0.23"
 libc = "0.2"
 mach2 = "0.6"
 memmap2 = "0.9"
@@ -52,6 +53,7 @@ windows-sys = { version = "0.101", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 memmap2 = "0.9"
 nix = { version = "0.32", features = ["fs", "socket", "uio"] }
+x11rb = "0.13"
 zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 
 [build-dependencies]

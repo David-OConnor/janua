@@ -428,6 +428,7 @@ impl Browser {
         let changed = view != self.shown;
         if changed {
             if let (Some(engine), Some(old)) = (&mut self.engine, self.shown) {
+                self.input.cancel_file_drag(engine, old);
                 ctx.input(|i| self.input.leave(engine, old, rect, i));
                 engine.focus(old, false);
                 engine.show(old, false);
@@ -533,17 +534,24 @@ impl Browser {
         }
 
         if DragAndDrop::has_any_payload(ctx) {
+            self.input.cancel_file_drag(engine, view);
             return;
         }
 
         if ctx.current_pass_index() == 0 {
+            let interactive = forward && !blocked;
+            let accept_files = interactive && !changed && !self.passwords.has_site_prompt();
             ctx.input(|i| {
+                if let Err(err) = self.input.file_drag(engine, view, rect, i, accept_files) {
+                    self.error = Some(err.to_string());
+                }
+
                 self.input.forward(
                     engine,
                     view,
                     rect,
                     i,
-                    forward && !blocked,
+                    interactive,
                     keyboard && !changed && page_had_keys,
                 )
             });

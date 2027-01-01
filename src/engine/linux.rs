@@ -24,6 +24,15 @@ use super::wire::{Packet, Reader, Wire};
 
 pub type Attachment = File;
 
+pub(super) fn theme(bytes: &[u8]) -> Result<Attachment> {
+    // The Hub seals the buffer against shrinking before reading it.
+    let flags = MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING;
+    let mut file = File::from(memfd_create(c"janua-theme", flags)?);
+    file.write_all(bytes)?;
+
+    Ok(file)
+}
+
 pub struct Mapping(memmap2::Mmap);
 
 impl Mapping {
@@ -70,21 +79,17 @@ impl Channel {
         let _ = self.0.shutdown(Shutdown::Both);
     }
 
-    pub fn send(&mut self, bytes: &[u8], theme: Option<&[u8]>) -> Result<()> {
+    pub fn send(&mut self, bytes: &[u8], handles: &[Attachment]) -> Result<()> {
         ensure!(bytes.len() <= 65536, "IPC message too large");
         let mut frame = Vec::with_capacity(bytes.len() + 12);
         frame.put(0u32);
         frame.put(bytes.len() as u32);
-        frame.put(u32::from(theme.is_some()));
+        frame.put(handles.len() as u32);
         frame.extend(bytes);
 
         let mut written = 0;
-        if let Some(theme) = theme {
-            // The Hub seals the buffer against shrinking before reading it.
-            let flags = MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING;
-            let mut file = File::from(memfd_create(c"janua-theme", flags)?);
-            file.write_all(theme)?;
-            let rights = [file.as_raw_fd()];
+        if !handles.is_empty() {
+            let rights: Vec<_> = handles.iter().map(AsRawFd::as_raw_fd).collect();
             written = sendmsg::<()>(
                 self.0.as_raw_fd(),
                 &[IoSlice::new(&frame)],

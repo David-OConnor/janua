@@ -135,10 +135,7 @@ impl Engine {
             data.put(view);
             data.put(true);
             data.put(theme.len() as u64);
-            let _ = self.tx.send(Outgoing {
-                data,
-                theme: Some(theme),
-            });
+            let _ = self.tx.send(Outgoing::Theme { data, theme });
             self.view(
                 server::SET_PAGE_BACKGROUND_COLOR_TO_SYSTEM_CANVAS,
                 view,

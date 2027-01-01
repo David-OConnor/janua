@@ -62,6 +62,7 @@ pub mod server {
     pub const RELEASE_BACKING_STORE: u32 = 155;
     pub const ENQUEUE_KEY_EVENT: u32 = 157;
     pub const ENQUEUE_MOUSE_EVENT: u32 = 158;
+    pub const ENQUEUE_DRAG_EVENT: u32 = 159;
     pub const LOAD: u32 = 161;
     pub const FIND_IN_PAGE: u32 = 164;
     pub const SET_SYSTEM_VISIBILITY_STATE: u32 = 167;

@@ -18,6 +18,7 @@ use mach2::{
     traps::mach_task_self,
 };
 pub use memory::{BackingStore, Mapping};
+pub(super) use memory::{file_port, theme};
 
 use super::wire::Packet;
 
@@ -256,12 +257,15 @@ impl Writer {
         drop(self);
     }
 
-    pub fn send(&mut self, bytes: &[u8], theme: Option<&[u8]>) -> Result<()> {
-        let theme = theme.map(memory::theme).transpose()?;
+    pub fn send(&mut self, bytes: &[u8], handles: &[Attachment]) -> Result<()> {
         let len = u32::try_from(bytes.len())?;
-        let overhead = size_of::<mach_msg_header_t>() + 4 + if theme.is_some() { 16 } else { 0 };
-        let inline = overhead + bytes.len() <= 4096;
-        let descriptors = u32::from(theme.is_some()) + u32::from(!inline);
+        let ports = if handles.is_empty() {
+            0
+        } else {
+            4 + size_of::<mach_msg_port_descriptor_t>() * handles.len()
+        };
+        let inline = size_of::<mach_msg_header_t>() + ports + 4 + bytes.len() <= 4096;
+        let descriptors = handles.len() as u32 + u32::from(!inline);
         let mut words = vec![
             MACH_MSG_TYPE_COPY_SEND,
             0,
@@ -274,7 +278,7 @@ impl Writer {
             words[0] |= MACH_MSGH_BITS_COMPLEX;
             words.push(descriptors);
         }
-        if let Some(port) = &theme {
+        for port in handles {
             words.extend([port.0, 0, MACH_MSG_TYPE_COPY_SEND << 16]);
         }
 

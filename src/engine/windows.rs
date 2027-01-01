@@ -1,4 +1,4 @@
-//! Windows LibIPC transport. The Hub brokers shared sections over a second duplex pipe.
+//! Windows LibIPC transport. The Hub brokers handles over a second duplex pipe.
 use std::{
     ffi::OsStr,
     io::{self, Read, Write},
@@ -70,7 +70,7 @@ impl Drop for Mapping {
     }
 }
 
-fn section(bytes: &[u8]) -> Result<Attachment> {
+pub(super) fn theme(bytes: &[u8]) -> Result<Attachment> {
     let file = owned(unsafe {
         CreateFileMappingW(
             INVALID_HANDLE_VALUE,
@@ -172,10 +172,10 @@ impl Pipe {
         Ok(count as usize)
     }
 
-    fn frame(&mut self, payload: &[u8], token: Option<u64>) -> io::Result<()> {
+    fn frame(&mut self, payload: &[u8], count: usize, token: Option<u64>) -> io::Result<()> {
         let mut frame = Vec::with_capacity(20 + payload.len());
         frame.put(payload.len() as u32);
-        frame.put(u32::from(token.is_some()));
+        frame.put(count as u32);
         frame.put(0u32);
         if let Some(token) = token {
             frame.put(token);
@@ -200,22 +200,18 @@ impl Pipe {
         Ok((length, count, shared))
     }
 
-    fn exchange(
-        &mut self,
-        token: u64,
-        handle: Option<&Attachment>,
-    ) -> Result<(u64, Vec<Attachment>)> {
-        let operation = u8::from(handle.is_none()); // Park or redeem
+    fn exchange(&mut self, token: u64, handles: &[Attachment]) -> Result<(u64, Vec<Attachment>)> {
+        let operation = u8::from(handles.is_empty()); // Park or redeem
         let mut request = vec![operation];
         request.put(token);
         request.put(1u64); // One UI channel
-        request.put(u32::from(handle.is_some()));
-        if let Some(handle) = handle {
+        request.put(handles.len() as u32);
+        for handle in handles {
             request.put(handle.as_raw_handle() as u64);
             request.put(0u32);
         }
         request.extend([0; 6]); // Pipe kind, empty path and file flags
-        self.frame(&request, None)?;
+        self.frame(&request, 0, None)?;
 
         let (len, n, shared) = self.header()?;
         ensure!(n == 0 && !shared, "Invalid broker response");
@@ -224,7 +220,7 @@ impl Pipe {
         let mut r = Reader(&bytes);
         ensure!(
             r.u8()? == operation && r.u32()? == 0,
-            "Hub refused shared memory transfer"
+            "Hub refused handle transfer"
         );
         let token = r.u64()?;
         let mut handles = Vec::new();
@@ -292,14 +288,13 @@ impl Channel {
         }
     }
 
-    pub fn send(&mut self, bytes: &[u8], theme: Option<&[u8]>) -> Result<()> {
-        let token = if let Some(data) = theme {
-            let section = section(data)?;
-            Some(self.broker.lock().unwrap().exchange(0, Some(&section))?.0)
-        } else {
+    pub fn send(&mut self, bytes: &[u8], handles: &[Attachment]) -> Result<()> {
+        let token = if handles.is_empty() {
             None
+        } else {
+            Some(self.broker.lock().unwrap().exchange(0, handles)?.0)
         };
-        self.pipe.frame(bytes, token)?;
+        self.pipe.frame(bytes, handles.len(), token)?;
 
         Ok(())
     }
@@ -314,7 +309,7 @@ impl Channel {
                 .broker
                 .lock()
                 .unwrap()
-                .exchange(u64::from_le_bytes(bytes), None)?
+                .exchange(u64::from_le_bytes(bytes), &[])?
                 .1;
             ensure!(handles.len() == count, "Wrong number of IPC attachments");
         }
