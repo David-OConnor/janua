@@ -460,6 +460,38 @@ impl Browser {
             return;
         }
 
+        if self.bookmark_ui.manage {
+            let id = Id::unique("manage_bookmarks");
+            let layer = LayerId::new(Order::Middle, id);
+            let bounds = ctx.content_rect().shrink(6.);
+            let initial = (bounds.size() * 0.92).min(vec2(1080., 720.));
+            let popup = Popup::is_any_open(ctx);
+            let was_top = ctx.memory(|m| m.top_modal_layer() == Some(layer));
+            ctx.memory_mut(|m| m.set_modal_layer(layer));
+            ui.painter()
+                .rect_filled(ctx.content_rect(), 0, Color32::from_black_alpha(80));
+
+            let mut open = true;
+            let window =
+                egui::Window::new(egui::RichText::new("Manage bookmarks").size(14.).strong())
+                    .id(id)
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(true)
+                    .default_rect(Rect::from_center_size(bounds.center(), initial))
+                    .min_size(vec2(438., 220.).min(bounds.size()))
+                    .constrain_to(bounds)
+                    .show(ctx, |ui| self.manager(ui));
+            let dismissed = was_top
+                && !popup
+                && (window.is_some_and(|w| w.response.clicked_elsewhere())
+                    || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)));
+
+            if !open || dismissed {
+                self.bookmark_ui = BookmarkUi::default();
+            }
+        }
+
         if let Some(editor) = self.bookmark_ui.editor.take() {
             self.bookmark_editor(ctx, editor);
         } else if let Some(removal) = self.bookmark_ui.remove.take() {
@@ -495,36 +527,6 @@ impl Browser {
                 }
             } else if !modal.should_close() {
                 self.bookmark_ui.remove = Some(removal);
-            }
-        } else if self.bookmark_ui.manage {
-            let id = Id::unique("manage_bookmarks");
-            let layer = LayerId::new(Order::Middle, id);
-            let bounds = ctx.content_rect().shrink(6.);
-            let initial = (bounds.size() * 0.92).min(vec2(1080., 720.));
-            let popup = Popup::is_any_open(ctx);
-            let was_open = ctx.memory(|m| m.top_modal_layer() == Some(layer));
-            ctx.memory_mut(|m| m.set_modal_layer(layer));
-            ui.painter()
-                .rect_filled(ctx.content_rect(), 0, Color32::from_black_alpha(80));
-
-            let mut open = true;
-            let window =
-                egui::Window::new(egui::RichText::new("Manage bookmarks").size(14.).strong())
-                    .id(id)
-                    .open(&mut open)
-                    .collapsible(false)
-                    .resizable(true)
-                    .default_rect(Rect::from_center_size(bounds.center(), initial))
-                    .min_size(vec2(438., 220.).min(bounds.size()))
-                    .constrain_to(bounds)
-                    .show(ctx, |ui| self.manager(ui));
-            let dismissed = was_open
-                && !popup
-                && (window.is_some_and(|w| w.response.clicked_elsewhere())
-                    || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)));
-
-            if !open || dismissed {
-                self.bookmark_ui = BookmarkUi::default();
             }
         }
     }

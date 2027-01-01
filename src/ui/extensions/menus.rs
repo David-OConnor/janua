@@ -24,7 +24,8 @@ enum TabAction {
     Reopen(usize),
     Refresh,
     Scroll(Key),
-    LookUp(String),
+    Search(String),
+    Dictionary(String),
 }
 
 pub(super) struct TabMenu<'a> {
@@ -37,16 +38,18 @@ pub(in crate::ui) struct OpenMenu {
     pub data: ContextMenu,
     chrome: Option<Id>,
     shown: bool,
-    look_up: bool,
+    search_engine: Option<String>,
+    action: Option<TabAction>,
 }
 
 impl OpenMenu {
-    pub fn page(data: ContextMenu) -> Self {
+    pub fn page(data: ContextMenu, search_engine: Option<String>) -> Self {
         Self {
             data,
             chrome: None,
             shown: false,
-            look_up: false,
+            search_engine,
+            action: None,
         }
     }
 
@@ -70,17 +73,28 @@ impl OpenMenu {
             edit_items(ui, engine, &self.data);
         }
 
-        if let Some(text) = &self.data.lookup_text
-            && ui
-                .button("Look up definition")
-                .on_hover_ui(|ui| {
-                    ui.strong("Merriam-Webster");
-                    ui.add(egui::Label::new(text).truncate());
-                })
-                .clicked()
-        {
-            self.look_up = true;
-            ui.close();
+        if let Some(text) = &self.data.lookup_text {
+            let lookup = |ui: &mut Ui, label: &str, provider: Option<&str>| {
+                ui.add_enabled(provider.is_some(), Button::new(label))
+                    .on_disabled_hover_text("Choose a search engine in Settings.")
+                    .on_hover_ui(|ui| {
+                        if let Some(name) = provider {
+                            ui.strong(name);
+                        }
+                        ui.add(egui::Label::new(text).truncate());
+                    })
+                    .clicked()
+            };
+
+            if lookup(ui, "Search", self.search_engine.as_deref()) {
+                self.action = Some(TabAction::Search(text.clone()));
+                ui.close();
+            }
+
+            if lookup(ui, "Dictionary", Some("Merriam-Webster")) {
+                self.action = Some(TabAction::Dictionary(text.clone()));
+                ui.close();
+            }
         }
 
         for menu in &self.data.menus {
@@ -372,7 +386,8 @@ pub(in crate::ui) fn chrome_items(
             },
             chrome: Some(id),
             shown: false,
-            look_up: false,
+            search_engine: None,
+            action: None,
         });
     }
 
@@ -460,24 +475,25 @@ impl Browser {
         }
 
         engine.hide_extension_menu(view, menu.data.request);
-        if menu.look_up {
-            tab.action = menu.data.lookup_text.take().map(TabAction::LookUp);
-        }
+        let action = menu.action.take().or(tab.action);
         self.extensions.menu = None;
 
-        match tab.action {
-            Some(TabAction::Close) => self.close(self.active),
-            Some(TabAction::Reopen(index)) => self.reopen(ui.ctx(), index),
-            Some(TabAction::Refresh) => self.act(ui.ctx(), Action::Reload),
-            Some(TabAction::Scroll(key)) => self.input.press_key(engine, view, key),
-            Some(TabAction::LookUp(text)) => match dictionary_url(&text) {
-                Ok(url) => {
-                    let index = self.add_tab(true);
-                    self.open(ui.ctx(), index, url, None);
-                }
-                Err(err) => self.error = Some(err.to_string()),
-            },
-            None => {}
+        let url = match action {
+            Some(TabAction::Close) => return self.close(self.active),
+            Some(TabAction::Reopen(index)) => return self.reopen(ui.ctx(), index),
+            Some(TabAction::Refresh) => return self.act(ui.ctx(), Action::Reload),
+            Some(TabAction::Scroll(key)) => return self.input.press_key(engine, view, key),
+            Some(TabAction::Search(text)) => self.preferences.data.search.query_url(&text),
+            Some(TabAction::Dictionary(text)) => dictionary_url(&text),
+            None => return,
+        };
+
+        match url {
+            Ok(url) => {
+                let index = self.add_tab(true);
+                self.open(ui.ctx(), index, url, None);
+            }
+            Err(err) => self.error = Some(err.to_string()),
         }
     }
 }

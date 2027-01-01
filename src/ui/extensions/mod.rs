@@ -164,7 +164,8 @@ impl Browser {
                     engine.hide_extension_menu(previous.data.view, previous.data.request);
                 }
 
-                ext.menu = Some(menus::OpenMenu::page(menu));
+                let search_engine = self.preferences.data.search.engine.clone();
+                ext.menu = Some(menus::OpenMenu::page(menu, search_engine));
             }
             Event::MenuWord(view, request, word) => {
                 if let Some(menu) = &mut ext.menu

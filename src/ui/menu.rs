@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, Align, Atom, Button, Checkbox, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior,
-    Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, ViewportCommand, pos2, scroll_area, vec2,
+    self, Align, Atom, Button, Color32, CursorIcon, Layout, Popup, PopupCloseBehavior, Rect,
+    RichText, ScrollArea, Sense, Ui, UiBuilder, ViewportCommand, pos2, scroll_area, vec2,
 };
 
 use super::{
@@ -268,19 +268,20 @@ impl Browser {
         }
         ui.separator();
 
-        let mut show_bar = self.show_bookmark_bar();
-        let toggle = Checkbox::new(
-            &mut show_bar,
-            (
+        ui.scope(|ui| {
+            // Checkboxes don't paint the blue menu row behind the text.
+            ui.visuals_mut().widgets.hovered = ui.ctx().global_style().visuals.widgets.hovered;
+
+            let mut show_bar = self.show_bookmark_bar();
+            let label = (
                 "Show bookmarks bar",
                 Atom::grow(),
                 RichText::new("Ctrl+Shift+B").weak(),
-            ),
-        );
-        if ui.add(toggle).clicked() {
-            self.toggle_bookmark_bar();
-            ui.close();
-        }
+            );
+            if ui.checkbox(&mut show_bar, label).changed() {
+                self.toggle_bookmark_bar();
+            }
+        });
 
         let mut open = None;
         let menu_top = ui.next_widget_position().y;

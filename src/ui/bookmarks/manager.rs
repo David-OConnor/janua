@@ -140,7 +140,28 @@ enum Action {
     Move(Location),
 }
 
-struct BookmarkDrag;
+struct BookmarkDrag {
+    folder: bool,
+}
+
+impl BookmarkDrag {
+    // A gap between groups can be after the last folder or before the first link.
+    fn slot(&self, rows: &[Row], gap: usize) -> Option<usize> {
+        if let Some((loc, item)) = rows.get(gap)
+            && item.is_folder() == self.folder
+        {
+            return Some(loc.split().1);
+        }
+
+        if gap == 0 {
+            return self.folder.then_some(0);
+        }
+
+        let (loc, item) = &rows[gap - 1];
+
+        (item.is_folder() == self.folder).then(|| loc.split().1 + 1)
+    }
+}
 
 impl BookmarkUi {
     pub(super) fn show_folder(&mut self, folder: Location) {
@@ -307,7 +328,7 @@ impl BookmarkUi {
         })
     }
 
-    fn toolbar(&self, ui: &mut Ui, data: &Bookmarks, rows: &[Row], action: &mut Option<Action>) {
+    fn toolbar(&self, ui: &mut Ui, data: &Bookmarks, action: &mut Option<Action>) {
         let any = !self.selection.locations.is_empty();
         let single = self.selection.single();
         let editable = single
@@ -342,13 +363,20 @@ impl BookmarkUi {
                 }
             }
 
-            let index = single
-                .filter(|_| {
-                    !self.selection.sidebar && self.sort.is_none() && self.search.trim().is_empty()
-                })
-                .map(|loc| loc.split().1);
-            let up = index.and_then(|i| i.checked_sub(1));
-            let down = index.filter(|&i| i + 1 < rows.len()).map(|i| i + 2);
+            let mut up = None;
+            let mut down = None;
+            if let Some(loc) = single
+                && !self.selection.sidebar
+                && self.sort.is_none()
+                && self.search.trim().is_empty()
+            {
+                let items = data.entries(&self.folder);
+                let i = loc.split().1;
+                let same_group = |&j: &usize| items[j].is_folder() == items[i].is_folder();
+                up = (0..i).rfind(same_group);
+                down = (i + 1..items.len()).find(same_group).map(|j| j + 1);
+            }
+
             for (icon, hint, slot) in [(Icon::Up, "Move up", up), (Icon::Down, "Move down", down)] {
                 if arrow(ui, icon, hint, slot.is_some())
                     && let Some(i) = slot
@@ -419,6 +447,28 @@ impl BookmarkUi {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, data: &Bookmarks, action: &mut Option<Action>) {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.horizontal(|ui| {
+            ui.set_height(ROW_HEIGHT);
+            ui.add_space(4.);
+            if ui
+                .add_enabled(!self.collapsed.is_empty(), Button::new("Expand all"))
+                .clicked()
+            {
+                self.collapsed.clear();
+            }
+            if ui.button("Collapse all").clicked() {
+                data.visit(|folder, items| {
+                    if items.iter().any(Item::is_folder) {
+                        self.collapsed.insert(folder.clone());
+                    }
+                });
+                if self.selection.sidebar {
+                    self.selection = Selection::default();
+                }
+            }
+        });
+
         let mut folders = Vec::new();
         data.visit_branches(|folder, items| {
             folders.push((folder.clone(), items));
@@ -426,7 +476,6 @@ impl BookmarkUi {
             !self.collapsed.contains(folder)
         });
 
-        ui.spacing_mut().item_spacing.y = 0.;
         let area = ScrollArea::vertical()
             .id_salt("bookmark_folders")
             .auto_shrink([false, false])
@@ -458,7 +507,7 @@ impl BookmarkUi {
         let mut hit = ui.interact(rect, ui.scope_id().with(folder), sense);
         let dragging = hit.drag_started_by(PointerButton::Primary);
         if dragging {
-            hit.dnd_set_drag_payload(BookmarkDrag);
+            hit.dnd_set_drag_payload(BookmarkDrag { folder: true });
         }
         if hit.clicked() {
             *action = Some(Action::Browse(folder.clone()));
@@ -477,7 +526,7 @@ impl BookmarkUi {
 
         let indent = (folder.depth() as f32 * 12.).min(rect.width() * 0.5);
         let icon = rect.left_center() + vec2(29. + indent, 0.);
-        if items.iter().any(|item| matches!(item, Item::Folder { .. })) {
+        if items.iter().any(Item::is_folder) {
             let button = Rect::from_center_size(icon - vec2(19., 0.), vec2(20., ROW_HEIGHT));
             let toggle = ui
                 .interact(button, hit.id.with("toggle"), Sense::click())
@@ -602,13 +651,15 @@ impl BookmarkUi {
         }
 
         if dragging {
-            hit.dnd_set_drag_payload(BookmarkDrag);
+            hit.dnd_set_drag_payload(BookmarkDrag {
+                folder: item.is_folder(),
+            });
         }
 
         let selected = !self.selection.sidebar && self.selection.locations.contains(loc);
         draw_row(ui, &hit, item, selected, self.is_cut(loc), index);
 
-        if hit.dnd_hover_payload::<BookmarkDrag>().is_some()
+        if let Some(drag) = hit.dnd_hover_payload::<BookmarkDrag>()
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
         {
             let dy = pointer.y - rect.center().y;
@@ -619,8 +670,11 @@ impl BookmarkUi {
             } else if reorder {
                 let below = dy > 0.;
                 let y = if below { rect.bottom() } else { rect.top() };
-                let position = index + usize::from(below);
-                self.drop_target(ui, &hit, &self.folder, position, Some(y), action);
+                if let Some(slot) = drag.slot(rows, index + usize::from(below)) {
+                    self.drop_target(ui, &hit, &self.folder, slot, Some(y), action);
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                }
             }
         }
 
@@ -650,6 +704,7 @@ impl BookmarkUi {
         if let Some(sort) = self.sort {
             sort.apply(rows);
         }
+        rows.sort_by_key(|(_, item)| !item.is_folder());
 
         let mut scroll = ScrollArea::vertical()
             .id_salt((&self.folder, browsing, self.sort))
@@ -810,13 +865,12 @@ impl Browser {
             state.selection = Selection::default();
         }
 
-        let mut action = if typing {
+        let mut action = if typing || state.editing() {
             None
         } else {
             state.shortcut(ui, data)
         };
-        let mut rows = state.rows(data);
-        state.toolbar(ui, data, &rows, &mut action);
+        state.toolbar(ui, data, &mut action);
         ui.separator();
 
         let height = (ui.available_height() - 24.).max(30.);
@@ -834,6 +888,7 @@ impl Browser {
         }
 
         let mut list = ui.new_child(UiBuilder::new().id_salt("items").max_rect(rect));
+        let mut rows = state.rows(data);
         state.list(&mut list, data, &mut rows, &mut action);
         state.footer(ui);
 
@@ -857,7 +912,7 @@ impl Browser {
                 match data.item(loc) {
                     Some(Item::Link(link)) => {
                         let url = link.url.clone();
-                        ui.close();
+                        ui.close_kind(egui::UiKind::Window);
                         self.open_bookmark(ui.ctx(), &url, target);
                     }
                     Some(Item::Folder { .. }) => state.show_folder(loc.clone()),

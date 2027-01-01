@@ -86,6 +86,10 @@ pub enum Item {
 }
 
 impl Item {
+    pub fn is_folder(&self) -> bool {
+        matches!(self, Self::Folder { .. })
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Link(link) => &link.name,

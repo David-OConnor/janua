@@ -50,6 +50,17 @@ impl SearchSettings {
         )
     }
 
+    pub fn query_url(&self, text: &str) -> Result<String> {
+        let (_, template) = self
+            .engines()
+            .find(|(name, _)| Some(*name) == self.engine.as_deref())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Enter an address or choose a search engine in Settings.")
+            })?;
+
+        search_url(template, text.trim())
+    }
+
     pub fn add(&mut self, engine: &SearchEngine) -> Result<()> {
         let name = engine.name.trim();
         ensure!(!name.is_empty(), "Enter a name.");
@@ -121,14 +132,8 @@ pub fn destination(text: &str, search: Option<&SearchSettings>) -> Result<String
         ))?
     } else {
         let search = search.ok_or_else(|| anyhow::anyhow!("Enter a web address."))?;
-        let (_, template) = search
-            .engines()
-            .find(|(name, _)| Some(*name) == search.engine.as_deref())
-            .ok_or_else(|| {
-                anyhow::anyhow!("Enter an address or choose a search engine in Settings.")
-            })?;
 
-        return search_url(template, text);
+        return search.query_url(text);
     };
 
     validate(url)
