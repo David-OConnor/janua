@@ -222,7 +222,7 @@ impl TabMenu<'_> {
         if ui
             .add_enabled(
                 !self.pinned,
-                Button::new("Close tab").shortcut_text("Ctrl+W or M1+M4"),
+                Button::new("Close tab").shortcut_text(command_key!("W or M1+M4")),
             )
             .clicked()
         {
@@ -234,7 +234,7 @@ impl TabMenu<'_> {
         });
 
         if ui
-            .add(Button::new("Refresh page").shortcut_text("Ctrl+R"))
+            .add(Button::new("Refresh page").shortcut_text(command_key!("R")))
             .clicked()
         {
             self.action = Some(TabAction::Refresh);
@@ -260,13 +260,14 @@ fn edit_items(ui: &mut Ui, engine: &mut Engine, menu: &ContextMenu) {
         |ui: &mut Ui, label, shortcut| ui.add(Button::new(label).shortcut_text(shortcut)).clicked();
 
     if menu.editable
-        && (item(ui, "Cut", "Ctrl+X") || ui.input(|i| i.events.contains(&egui::Event::Cut)))
+        && (item(ui, "Cut", command_key!("X"))
+            || ui.input(|i| i.events.contains(&egui::Event::Cut)))
     {
         engine.act(menu.view, Action::Cut);
         ui.close();
     }
 
-    if item(ui, "Copy", "Ctrl+C") || ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+    if item(ui, "Copy", command_key!("C")) || ui.input(|i| i.events.contains(&egui::Event::Copy)) {
         engine.act(menu.view, Action::Copy);
         ui.close();
     }
@@ -275,21 +276,21 @@ fn edit_items(ui: &mut Ui, engine: &mut Engine, menu: &ContextMenu) {
         return;
     }
 
-    if item(ui, "Paste", "Ctrl+V")
+    if item(ui, "Paste", command_key!("V"))
         || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
     {
         engine.paste(menu.view, PasteMode::Formatted);
         ui.close();
     }
 
-    if item(ui, "Paste and Match Style", "Ctrl+Shift+V")
+    if item(ui, "Paste and Match Style", command_key!("Shift+V"))
         || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::V))
     {
         engine.paste(menu.view, PasteMode::PlainText);
         ui.close();
     }
 
-    if item(ui, "Select All", "Ctrl+A")
+    if item(ui, "Select All", command_key!("A"))
         || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
     {
         engine.act(menu.view, Action::SelectAll);

@@ -8,6 +8,13 @@ use super::{
 };
 use crate::{engine::Action, history::Entry};
 
+// Cmd+H hides the app on macOS.
+pub(super) const SHORTCUT: (Key, &str) = if cfg!(target_os = "macos") {
+    (Key::Y, "Cmd+Y")
+} else {
+    (Key::H, "Ctrl+H")
+};
+
 pub(super) fn clear_data_shortcut(ctx: &Context) -> bool {
     let modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
 
@@ -22,6 +29,7 @@ pub(super) fn clear_data_shortcut(ctx: &Context) -> bool {
         }
 
         input.consume_key(modifiers, Key::Delete)
+            || (cfg!(target_os = "macos") && input.consume_key(modifiers, Key::Backspace))
     })
 }
 
@@ -117,12 +125,12 @@ impl Browser {
             }
         }
 
-        if ui.add(command("View History", "Ctrl+H")).clicked() {
+        if ui.add(command("View History", SHORTCUT.1)).clicked() {
             self.view_history(ui.ctx());
             ui.close();
         }
         if ui
-            .add(command("Clear Browsing Data…", "Ctrl+Shift+Del"))
+            .add(command("Clear Browsing Data…", command_key!("Shift+Del")))
             .clicked()
         {
             self.clear_data_settings(ui.ctx());

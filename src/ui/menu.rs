@@ -199,14 +199,14 @@ impl Browser {
         menu.show(|ui| {
             ui.set_width(258.);
             if ui
-                .add(Button::new("New tab").shortcut_text("Ctrl+T"))
+                .add(Button::new("New tab").shortcut_text(command_key!("T")))
                 .clicked()
             {
                 self.new_tab();
                 ui.close();
             }
             if ui
-                .add(Button::new("New private window").shortcut_text("Ctrl+Shift+N"))
+                .add(Button::new("New private window").shortcut_text(command_key!("Shift+N")))
                 .clicked()
             {
                 self.open_private_window(None);
@@ -215,7 +215,7 @@ impl Browser {
             if ui
                 .add_enabled(
                     !self.closed.is_empty(),
-                    Button::new("Reopen closed tab").shortcut_text("Ctrl+Shift+T"),
+                    Button::new("Reopen closed tab").shortcut_text(command_key!("Shift+T")),
                 )
                 .clicked()
             {
@@ -231,7 +231,7 @@ impl Browser {
             if ui
                 .add_enabled(
                     self.tabs[self.active].can_find(),
-                    Button::new("Find in page").shortcut_text("Ctrl+F"),
+                    Button::new("Find in page").shortcut_text(command_key!("F")),
                 )
                 .clicked()
             {
@@ -246,9 +246,13 @@ impl Browser {
                     ui.label("Zoom");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for (label, hint, action) in [
-                            ("+", "Zoom in  ·  Ctrl++", Action::ZoomIn),
-                            ("Reset", "Reset zoom  ·  Ctrl+0", Action::ResetZoom),
-                            ("−", "Zoom out  ·  Ctrl+−", Action::ZoomOut),
+                            ("+", command_key!("Zoom in  ·  ", "+"), Action::ZoomIn),
+                            (
+                                "Reset",
+                                command_key!("Reset zoom  ·  ", "0"),
+                                Action::ResetZoom,
+                            ),
+                            ("−", command_key!("Zoom out  ·  ", "−"), Action::ZoomOut),
                         ] {
                             if ui.button(label).on_hover_text(hint).clicked() {
                                 self.act(ui.ctx(), action);
@@ -259,7 +263,7 @@ impl Browser {
             });
             ui.separator();
             if ui
-                .add(Button::new("Settings").shortcut_text("Ctrl+,"))
+                .add(Button::new("Settings").shortcut_text(command_key!(",")))
                 .clicked()
             {
                 self.open_settings();
@@ -283,7 +287,7 @@ impl Browser {
         if ui
             .add_enabled(
                 !tab.url.is_empty() && !tab.is_settings(),
-                Button::new(label).shortcut_text("Ctrl+D"),
+                Button::new(label).shortcut_text(command_key!("D")),
             )
             .clicked()
         {
@@ -291,7 +295,7 @@ impl Browser {
             ui.close();
         }
         if ui
-            .add(Button::new("Manage bookmarks…").shortcut_text("Ctrl+Shift+O"))
+            .add(Button::new("Manage bookmarks…").shortcut_text(command_key!("Shift+O")))
             .clicked()
         {
             self.bookmark_ui.open_manager(ui.ctx());
@@ -307,7 +311,7 @@ impl Browser {
             let label = (
                 "Show bookmarks bar",
                 Atom::grow(),
-                RichText::new("Ctrl+Shift+B").weak(),
+                RichText::new(command_key!("Shift+B")).weak(),
             );
             if ui.checkbox(&mut show_bar, label).changed() {
                 self.toggle_bookmark_bar();

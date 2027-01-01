@@ -24,6 +24,7 @@ use super::wire::Packet;
 const BOOTSTRAP: u32 = 0x1234_cafe;
 const DATA: u32 = 0x4950_c001;
 const INLINE: u32 = 0x4950_c002;
+const CHANNEL_PORTS: u32 = 0x4950_c002;
 const HEADER: usize = size_of::<mach_msg_header_t>() / 4;
 const MAX_PORTS: usize = 16_000;
 
@@ -61,7 +62,9 @@ impl ReceivePort {
         let mut name = 0;
         let mut options = mach_port_options_t {
             flags: MPO_QLIMIT | MPO_INSERT_SEND_RIGHT,
-            mpl: mach_port_limits_t { mpl_qlimit: MACH_PORT_QLIMIT_MAX },
+            mpl: mach_port_limits_t {
+                mpl_qlimit: MACH_PORT_QLIMIT_MAX,
+            },
             ..Default::default()
         };
         check(unsafe { mach_port_construct(mach_task_self(), &mut options, 0, &mut name) })?;
@@ -91,7 +94,15 @@ fn send(words: &mut [u32]) -> Result<()> {
     words[1] = size;
 
     check(unsafe {
-        mach_msg(words.as_mut_ptr().cast(), MACH_SEND_MSG | MACH_SEND_TIMEOUT, size, 0, 0, 5000, 0)
+        mach_msg(
+            words.as_mut_ptr().cast(),
+            MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+            size,
+            0,
+            0,
+            5000,
+            0,
+        )
     })
 }
 
@@ -105,7 +116,7 @@ struct Request {
 }
 
 impl Request {
-    fn from_hub(&self, pid: u32) -> bool {
+    fn is_from_hub(&self, pid: u32) -> bool {
         let bits = self.header.msgh_bits;
 
         self.header.msgh_size as usize == std::mem::offset_of!(Request, trailer)
@@ -131,7 +142,10 @@ fn bootstrap(server: &ReceivePort, child: &mut Child) -> Result<(Reader, Writer)
     // using the kernel's audit trailer before handing over either endpoint.
     let start = Instant::now();
     loop {
-        ensure!(start.elapsed() < Duration::from_secs(30), "Ladybird startup timed out");
+        ensure!(
+            start.elapsed() < Duration::from_secs(30),
+            "Ladybird startup timed out"
+        );
         if let Some(status) = child.try_wait()? {
             bail!("Ladybird exited before connecting ({status})");
         }
@@ -139,7 +153,15 @@ fn bootstrap(server: &ReceivePort, child: &mut Child) -> Result<(Reader, Writer)
         let mut request = Request::default();
         let options = MACH_RCV_MSG | MACH_RCV_TIMEOUT | ((MACH_RCV_TRAILER_AUDIT as i32) << 24);
         let status = unsafe {
-            mach_msg(std::ptr::from_mut(&mut request).cast(), options, 0, size_of::<Request>() as u32, server.0, 200, 0)
+            mach_msg(
+                std::ptr::from_mut(&mut request).cast(),
+                options,
+                0,
+                size_of::<Request>() as u32,
+                server.0,
+                200,
+                0,
+            )
         };
         if status != MACH_MSG_SUCCESS {
             // No message was received, so there's nothing to destroy.
@@ -151,7 +173,7 @@ fn bootstrap(server: &ReceivePort, child: &mut Child) -> Result<(Reader, Writer)
             bail!("Mach bootstrap error {status:#x}");
         }
 
-        if !request.from_hub(child.id()) {
+        if !request.is_from_hub(child.id()) {
             continue;
         }
 
@@ -162,17 +184,33 @@ fn bootstrap(server: &ReceivePort, child: &mut Child) -> Result<(Reader, Writer)
         let mut previous = 0;
         check(unsafe {
             mach_port_request_notification(
-                mach_task_self(), local.0, MACH_NOTIFY_NO_SENDERS, 0,
-                local.0, MACH_MSG_TYPE_MAKE_SEND_ONCE, &mut previous,
+                mach_task_self(),
+                local.0,
+                MACH_NOTIFY_NO_SENDERS,
+                0,
+                local.0,
+                MACH_MSG_TYPE_MAKE_SEND_ONCE,
+                &mut previous,
             )
         })?;
 
         let mut reply = [
-            MACH_MSGH_BITS_COMPLEX | MACH_MSG_TYPE_MOVE_SEND_ONCE, 0, request.header.msgh_remote_port, 0, 0, INLINE,
-            2, remote.0, 0, MACH_MSG_TYPE_MOVE_RECEIVE << 16,
-            to_ui.0, 0, MACH_MSG_TYPE_COPY_SEND << 16,
+            MACH_MSGH_BITS_COMPLEX | MACH_MSG_TYPE_MOVE_SEND_ONCE,
+            0,
+            request.header.msgh_remote_port,
+            0,
+            0,
+            CHANNEL_PORTS,
+            2,
+            remote.0,
+            0,
+            MACH_MSG_TYPE_MOVE_RECEIVE << 16,
+            to_ui.0,
+            0,
+            MACH_MSG_TYPE_COPY_SEND << 16,
         ];
         send(&mut reply)?;
+
         // The reply consumed the send-once right and remote receive right.
         request.header.msgh_remote_port = MACH_PORT_NULL;
         std::mem::forget(remote);
@@ -190,8 +228,10 @@ pub fn spawn(command: &mut Command) -> Result<(Child, Reader, Writer)> {
     let (server, registration) = ReceivePort::pair()?;
     let name = format!("org.janua.hub.{:016x}", rand::random::<u64>());
     let service = CString::new(name.as_str())?;
-    check(unsafe { bootstrap_register(bootstrap_port, service.as_ptr().cast_mut(), registration.0) })
-        .context("Could not register the Ladybird Mach server")?;
+    check(unsafe {
+        bootstrap_register(bootstrap_port, service.as_ptr().cast_mut(), registration.0)
+    })
+    .context("Could not register the Ladybird Mach server")?;
 
     let mut child = command.arg(format!("--ui-mach-server={name}")).spawn()?;
 
@@ -222,7 +262,14 @@ impl Writer {
         let overhead = size_of::<mach_msg_header_t>() + 4 + if theme.is_some() { 16 } else { 0 };
         let inline = overhead + bytes.len() <= 4096;
         let descriptors = u32::from(theme.is_some()) + u32::from(!inline);
-        let mut words = vec![MACH_MSG_TYPE_COPY_SEND, 0, self.port.0, 0, 0, if inline { INLINE } else { DATA }];
+        let mut words = vec![
+            MACH_MSG_TYPE_COPY_SEND,
+            0,
+            self.port.0,
+            0,
+            0,
+            if inline { INLINE } else { DATA },
+        ];
         if descriptors != 0 {
             words[0] |= MACH_MSGH_BITS_COMPLEX;
             words.push(descriptors);
@@ -259,34 +306,62 @@ pub struct Reader {
 impl Reader {
     pub fn recv(&mut self) -> Result<Packet> {
         check(unsafe {
-            mach_msg(self.buffer.as_mut_ptr().cast(), MACH_RCV_MSG, 0,
-                size_of_val(self.buffer.as_slice()) as u32, self.port.0, 0, 0)
+            mach_msg(
+                self.buffer.as_mut_ptr().cast(),
+                MACH_RCV_MSG,
+                0,
+                size_of_val(self.buffer.as_slice()) as u32,
+                self.port.0,
+                0,
+                0,
+            )
         })?;
-        let message = Received(&mut self.buffer);
-        let words = &mut *message.0;
+
+        Received(&mut self.buffer).packet()
+    }
+}
+
+impl Received<'_> {
+    fn packet(&mut self) -> Result<Packet> {
+        let words = &mut *self.0;
         let id = words[5];
         ensure!(id != MACH_NOTIFY_NO_SENDERS as u32, "Ladybird disconnected");
         ensure!(id == DATA || id == INLINE, "Invalid Ladybird message");
 
         let complex = words[0] & MACH_MSGH_BITS_COMPLEX != 0;
         let size = words[1] as usize / 4;
-        let mut body = &mut words[HEADER..size];
+        let mut body = words
+            .get_mut(HEADER..size)
+            .context("Invalid Mach message size")?;
         let mut handles = Vec::new();
         if complex {
             let (&mut count, rest) = body.split_first_mut().context("Missing descriptor count")?;
-            let ports = (count as usize).checked_sub(usize::from(id == DATA)).context("Missing payload")?;
-            ensure!(ports <= MAX_PORTS && rest.len() >= ports * 3, "Invalid port count");
+            let ports = (count as usize)
+                .checked_sub(usize::from(id == DATA))
+                .context("Missing payload")?;
+            ensure!(
+                ports <= MAX_PORTS && rest.len() >= ports * 3,
+                "Invalid port count"
+            );
             let (descriptors, payload) = rest.split_at_mut(ports * 3);
             body = payload;
-            for port in descriptors.chunks_exact_mut(3) {
-                ensure!(port[2] >> 16 == MACH_MSG_TYPE_MOVE_SEND && !matches!(port[0], MACH_PORT_NULL | MACH_PORT_DEAD), "Invalid Mach port");
+            for port in descriptors.as_chunks_mut::<3>().0 {
+                ensure!(
+                    port[2] >> 16 == MACH_MSG_TYPE_MOVE_SEND
+                        && !matches!(port[0], MACH_PORT_NULL | MACH_PORT_DEAD),
+                    "Invalid Mach port"
+                );
                 // Transfer ownership out of the message before mach_msg_destroy.
                 handles.push(Attachment(std::mem::take(&mut port[0])));
             }
         }
 
         let (data, len) = if id == DATA {
-            ensure!(complex && body.len() == 4 && body[2] >> 24 == MACH_MSG_OOL_DESCRIPTOR, "Invalid Mach payload");
+            ensure!(
+                complex && body.len() == 4 && body[2] >> 24 == MACH_MSG_OOL_DESCRIPTOR,
+                "Invalid Mach payload"
+            );
+
             let address = body[0] as usize | ((body[1] as usize) << 32);
 
             (address as *const u8, body[3] as usize)
@@ -296,7 +371,10 @@ impl Reader {
 
             (data.as_ptr().cast(), len as usize)
         };
-        ensure!(!data.is_null() && (1..=64 * 1024 * 1024).contains(&len), "Invalid Mach payload size");
+        ensure!(
+            !data.is_null() && (1..=64 * 1024 * 1024).contains(&len),
+            "Invalid Mach payload size"
+        );
 
         // Either the inline buffer or a kernel-mapped region owned by message.
         let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();

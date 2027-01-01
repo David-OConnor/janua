@@ -1,3 +1,4 @@
+mod fullscreen;
 #[cfg(windows)]
 mod windows;
 
@@ -7,6 +8,7 @@ use anyhow::Result;
 use eframe::egui::{
     Color32, CursorIcon, PointerButton, Rect, ResizeDirection, Sense, Ui, ViewportCommand, vec2,
 };
+pub(super) use fullscreen::Fullscreen;
 
 use super::{
     Browser,

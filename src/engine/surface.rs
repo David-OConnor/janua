@@ -42,11 +42,21 @@ impl Bitmap {
 
     #[cfg(not(target_os = "macos"))]
     fn copy(&self, rect: [usize; 4]) -> Option<ColorImage> {
-        Some(copy_pixels(self.memory.bytes(), self.size[0] * 4, self.bgra, rect))
+        Some(copy_pixels(
+            self.memory.bytes(),
+            self.size[0] * 4,
+            self.bgra,
+            rect,
+        ))
     }
 }
 
-pub(super) fn copy_pixels(bytes: &[u8], stride: usize, bgra: bool, [x, y, w, h]: [usize; 4]) -> ColorImage {
+pub(super) fn copy_pixels(
+    bytes: &[u8],
+    stride: usize,
+    bgra: bool,
+    [x, y, w, h]: [usize; 4],
+) -> ColorImage {
     let mut pixels = Vec::with_capacity(w * h);
     for row in y..y + h {
         let start = row * stride + x * 4;

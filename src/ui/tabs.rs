@@ -496,9 +496,10 @@ impl Browser {
                 Color32::WHITE,
             );
 
-            hit.on_hover_text("New tab  ·  Ctrl+T").clicked()
+            hit.on_hover_text(command_key!("New tab  ·  ", "T"))
+                .clicked()
         } else {
-            tab_button(ui, add, Icon::Plus, "New tab  ·  Ctrl+T", true)
+            tab_button(ui, add, Icon::Plus, command_key!("New tab  ·  ", "T"), true)
         };
         if create {
             self.new_tab();

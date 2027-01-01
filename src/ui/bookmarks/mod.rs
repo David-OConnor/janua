@@ -367,7 +367,7 @@ impl Browser {
             ui.painter().text(
                 rect.left_center() + vec2(14., -2.),
                 Align2::LEFT_CENTER,
-                "Press Ctrl+D to add a bookmark",
+                command_key!("Press ", "D to add a bookmark"),
                 FontId::proportional(12.),
                 palette(ui).muted,
             );

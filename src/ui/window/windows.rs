@@ -15,6 +15,12 @@ use windows_sys::Win32::{
 
 use super::{BUTTON_WIDTH, HEIGHT, TAB_GAP};
 
+pub(super) fn uninstall(frame: &eframe::Frame) {
+    if let Ok(RawWindowHandle::Win32(handle)) = frame.window_handle().map(|w| w.as_raw()) {
+        unsafe { RemoveWindowSubclass(handle.hwnd.get() as HWND, Some(hit_test), 1) };
+    }
+}
+
 pub(super) fn install(frame: &eframe::Frame, tabs_end: f32) -> bool {
     let Ok(RawWindowHandle::Win32(handle)) = frame.window_handle().map(|w| w.as_raw()) else {
         return false;

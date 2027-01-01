@@ -86,7 +86,13 @@ impl Browser {
             ui.painter().rect_filled(rect, 6., palette(ui).line);
         }
 
-        let button = icons::button(ui, rect, Icon::Downloads, "Downloads  ·  Ctrl+J", true);
+        let button = icons::button(
+            ui,
+            rect,
+            Icon::Downloads,
+            command_key!("Downloads  ·  ", "J"),
+            true,
+        );
         let items = self
             .engine
             .as_ref()

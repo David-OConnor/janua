@@ -257,15 +257,33 @@ impl Browser {
         let reload = if loading {
             (Icon::Close, "Stop", Action::Stop)
         } else {
-            (Icon::Reload, "Reload  ·  Ctrl+R", Action::Reload)
+            (
+                Icon::Reload,
+                command_key!("Reload  ·  ", "R"),
+                Action::Reload,
+            )
         };
 
         for (x, icon, hint, action, enabled) in [
-            (24., Icon::Back, "Back  ·  Alt+Left", Action::Back, tab.back),
+            (
+                24.,
+                Icon::Back,
+                if cfg!(target_os = "macos") {
+                    "Back  ·  Cmd+["
+                } else {
+                    "Back  ·  Alt+Left"
+                },
+                Action::Back,
+                tab.back,
+            ),
             (
                 57.,
                 Icon::Forward,
-                "Forward  ·  Alt+Right",
+                if cfg!(target_os = "macos") {
+                    "Forward  ·  Cmd+]"
+                } else {
+                    "Forward  ·  Alt+Right"
+                },
                 Action::Forward,
                 tab.forward,
             ),
@@ -378,9 +396,9 @@ impl Browser {
         let tab = &self.tabs[self.active];
         let saved = self.bookmarks.data.find(&tab.url).is_some();
         let label = if saved {
-            "Edit bookmark  ·  Ctrl+D"
+            command_key!("Edit bookmark  ·  ", "D")
         } else {
-            "Bookmark this page  ·  Ctrl+D"
+            command_key!("Bookmark this page  ·  ", "D")
         };
         let star = at(field.right() - 18.);
         self.bookmark_ui.star = star.right_bottom();
@@ -427,7 +445,7 @@ impl Browser {
             p.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Page stopped. Press Ctrl+R to reload.",
+                command_key!("Page stopped. Press ", "R to reload."),
                 FontId::proportional(16.),
                 palette(ui).ink,
             );

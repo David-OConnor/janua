@@ -11,7 +11,7 @@ use eframe::egui::ColorImage;
 use objc2_core_foundation::CFRetained;
 use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
-use super::{Attachment, super::surface};
+use super::{super::surface, Attachment};
 
 unsafe extern "C" {
     fn fileport_makeport(fd: i32, port: *mut u32) -> i32;
@@ -33,9 +33,15 @@ pub(super) fn theme(bytes: &[u8]) -> Result<Attachment> {
     }
 
     file.set_len(bytes.len() as u64)?;
+
     // The mapping is private to Janua until we pass the fileport to the Hub.
-    let mut mapping = unsafe { memmap2::MmapOptions::new().len(bytes.len()).map_mut(&file)? };
+    let mut mapping = unsafe {
+        memmap2::MmapOptions::new()
+            .len(bytes.len())
+            .map_mut(&file)?
+    };
     mapping.copy_from_slice(bytes);
+
     let mut port = 0;
     if unsafe { fileport_makeport(file.as_raw_fd(), &mut port) } != 0 {
         return Err(io::Error::last_os_error().into());
@@ -57,12 +63,16 @@ impl Mapping {
         let file = unsafe { File::from_raw_fd(fd) };
         let metadata = file.metadata()?;
         ensure!(
-            !metadata.is_file() && (1..=512 * 1024 * 1024).contains(&len) && metadata.len() >= len as u64,
+            !metadata.is_file()
+                && (1..=512 * 1024 * 1024).contains(&len)
+                && metadata.len() >= len as u64,
             "Invalid Ladybird shared memory"
         );
 
         // The Hub keeps the shared object intact for the lifetime of the message.
-        Ok(Self(unsafe { memmap2::MmapOptions::new().len(len).map(&file)? }))
+        Ok(Self(unsafe {
+            memmap2::MmapOptions::new().len(len).map(&file)?
+        }))
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -77,7 +87,8 @@ pub struct BackingStore {
 
 impl BackingStore {
     pub fn new(handle: &Attachment) -> Result<Self> {
-        let surface = IOSurfaceRef::lookup_from_mach_port(handle.0).context("Invalid Ladybird IOSurface")?;
+        let surface =
+            IOSurfaceRef::lookup_from_mach_port(handle.0).context("Invalid Ladybird IOSurface")?;
         let size = [surface.width(), surface.height()];
         let stride = surface.bytes_per_row();
         ensure!(
@@ -101,7 +112,9 @@ impl BackingStore {
         }
 
         // Only the front buffer is read, while locked. Rows can have padding.
-        let bytes = unsafe { slice::from_raw_parts(surface.base_address().as_ptr().cast(), surface.alloc_size()) };
+        let bytes = unsafe {
+            slice::from_raw_parts(surface.base_address().as_ptr().cast(), surface.alloc_size())
+        };
         let image = surface::copy_pixels(bytes, surface.bytes_per_row(), true, rect);
         unsafe { surface.unlock(flags, ptr::null_mut()) };
 

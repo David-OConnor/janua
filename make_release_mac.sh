@@ -18,10 +18,12 @@ cargo build --release --target "$target"
 
 work=$(mktemp -d)
 mount="$work/dmg"
+mounted=false
 cleanup() {
-    if [[ -d "$mount" ]]; then
+    if [[ "$mounted" == true ]]; then
         hdiutil detach "$mount" || return 1
     fi
+
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -42,9 +44,11 @@ image="ladybird-$engine-macOS-arm64.dmg"
 curl -fL --retry 3 "https://download.ladybird.org/macos/$engine/$image" -o "$work/$image"
 (cd "$work" && echo "$sha256  $image" | shasum -a 256 -c -)
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$work/$image"
+mounted=true
 runtime="$contents/Helpers/Ladybird.app"
 ditto "$mount/Ladybird.app" "$runtime"
 hdiutil detach "$mount"
+mounted=false
 hub="$runtime/Contents/MacOS/ladybird-hub"
 lipo "$hub" -verify_arch arm64
 [[ "$("$hub" --version)" == "Version $engine" ]]
@@ -85,3 +89,6 @@ codesign --verify --deep --strict "$app"
 zip="janua_${version//./_}_mac_arm64.zip"
 ditto -c -k --keepParent "$app" "$work/$zip"
 mv "$work/$zip" "$zip"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "zip=$zip" >> "$GITHUB_OUTPUT"
+fi

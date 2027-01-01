@@ -113,6 +113,7 @@ impl Extensions {
                 modifiers |= match part {
                     "Alt" => Modifiers::ALT,
                     "Ctrl" => Modifiers::COMMAND,
+                    "MacCtrl" => Modifiers::CTRL,
                     "Shift" => Modifiers::SHIFT,
                     _ => continue 'shortcuts,
                 };

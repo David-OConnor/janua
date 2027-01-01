@@ -49,11 +49,7 @@ jobs:
 
       - name: Build and package Janua
         id: package
-        run: |
-          bash make_release_mac.sh
-          zip=(janua_*_mac_arm64.zip)
-          [[ ${#zip[@]} == 1 && -f "${zip[0]}" ]]
-          echo "zip=${zip[0]}" >> "$GITHUB_OUTPUT"
+        run: bash make_release_mac.sh
 
       - name: Launch the packaged browser
         timeout-minutes: 3
@@ -61,7 +57,13 @@ jobs:
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
           work=$(mktemp -d)
-          trap 'rm -rf "$work"' EXIT
+          cleanup() {
+            if [[ -n "${browser:-}" ]]; then kill "$browser" 2>/dev/null || true; fi
+            if [[ -n "${server:-}" ]]; then kill "$server" 2>/dev/null || true; fi
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+
           ditto -x -k "$ZIP" "$work"
           cd "$work"
           codesign --verify --deep --strict Janua.app
@@ -79,7 +81,6 @@ jobs:
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/ >/dev/null
           JANUA_PROFILE="$work/profile" Janua.app/Contents/MacOS/janua http://127.0.0.1:8765/ &
           browser=$!
-          trap 'kill "$browser" "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
 
           for i in {1..60}; do
             kill -0 "$browser"

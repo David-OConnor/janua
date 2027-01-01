@@ -21,7 +21,7 @@ Built on top of [LibWebView](https://github.com/LadybirdBrowser/ladybird/tree/ma
 
 - **Windows**: Run the `*_janua.exe` installer.
 - **Linux**: Unzip, and run `setup_janua.sh` (Without `sudo`).
-- **Mac**: Unzip and run `janua`.
+- **Mac** (Apple Silicon, macOS 14.4+): Unzip and move `Janua.app` to Applications. Ladybird is bundled. Janua is ad-hoc signed and may require approval in System Settings → Privacy & Security.
 
 
 ### Linux distros we don't provide a binary for
@@ -77,6 +77,8 @@ Pinned tabs can be unloaded (Automatically and manually). Includes a set of hotk
 (todo)
 
 ## Hotkeys
+
+On Mac, use Command for Ctrl and Option for Alt. Keep Control for Ctrl+Tab and Ctrl+Shift+Tab. Command+Y opens History, Command+[ and Command+] navigate back and forward, and Command+Shift+R forces a reload.
 
 ### Tabs and navigation
 
@@ -157,6 +159,8 @@ Pinned tabs can be unloaded (Automatically and manually). Includes a set of hotk
 ## Compiling
 
 Install [Rust](https://rust-lang.org/tools/install/) and Ladybird.
+
+On Mac, install Ladybird 2026.53.0 in Applications or set `JANUA_HUB` to its `Contents/MacOS/ladybird-hub`. Cargo also needs [software_manager](https://github.com/David-OConnor/software_manager) at `../software_manager`. Run `bash make_release_mac.sh` to build a standalone app with the matching Ladybird runtime.
 
 ```sh
 cargo build --release

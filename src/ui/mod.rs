@@ -1,3 +1,17 @@
+// Labels for shortcuts bound to egui's Modifiers::COMMAND.
+macro_rules! command_key {
+    ($keys:literal) => {
+        command_key!("", $keys)
+    };
+    ($prefix:literal, $keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!($prefix, "Cmd+", $keys)
+        } else {
+            concat!($prefix, "Ctrl+", $keys)
+        }
+    };
+}
+
 mod autocomplete;
 mod bookmarks;
 mod chrome;
@@ -141,6 +155,7 @@ pub struct Browser {
     active: usize,
     next_id: u64,
     shown: Option<u64>,
+    fullscreen: Option<window::Fullscreen>,
     viewport: ([u32; 2], f32),
     focused: bool,
     input: Input,
@@ -206,6 +221,7 @@ impl Browser {
             active: 0,
             next_id: 2,
             shown: None,
+            fullscreen: None,
             viewport: ([0; 2], 0.),
             focused: false,
             input: Input::default(),
@@ -684,12 +700,9 @@ impl Browser {
             views[self.active] = self.extensions.manager_view();
         }
 
-        engine.report_window(
-            &views,
-            self.active,
-            self.viewport.0,
-            ctx.input(|i| i.focused),
-        );
+        let (focused, fullscreen) =
+            ctx.input(|i| (i.focused, i.viewport().fullscreen == Some(true)));
+        engine.report_window(&views, self.active, self.viewport.0, focused, fullscreen);
     }
 
     fn close_data_dialog(&mut self, index: usize) {
@@ -894,6 +907,8 @@ impl Browser {
             Event::Activate(view) => {
                 self.activate_view(ctx, view);
             }
+            Event::Fullscreen(view) => self.request_fullscreen(ctx, frame, view),
+            Event::ExitFullscreen(view) => self.exit_fullscreen(ctx, Some(view)),
             Event::Url(view, mut url) => {
                 if let Some(i) = self.by_view(view) {
                     // Keep Home in the tab's back/forward list and show Janua's new tab page.
@@ -1024,6 +1039,10 @@ impl Browser {
             }
             Event::Loading(view, loading) => {
                 if let Some(i) = self.by_view(view) {
+                    if loading && i == self.active {
+                        self.exit_fullscreen(ctx, None);
+                    }
+
                     let tab = &mut self.tabs[i];
                     tab.loading = loading;
                     if loading {
@@ -1120,6 +1139,13 @@ impl Browser {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
+        if self.fullscreen.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.exit_fullscreen(ctx, None);
+            return;
+        }
+
         if self.blocked(ctx) {
             self.left_down = false;
             return;
@@ -1131,7 +1157,7 @@ impl Browser {
 
         if ctrl(Key::F) {
             self.focus_find = true;
-        } else if ctrl(Key::H) {
+        } else if ctrl(history::SHORTCUT.0) {
             self.view_history(ctx);
         } else if ctrl(Key::J) {
             Popup::open_id(ctx, downloads::popup_id());
@@ -1174,19 +1200,25 @@ impl Browser {
             self.bookmark_ui.open_manager(ctx);
         } else if ctrl(Key::D) {
             self.bookmark(ctx);
-        } else if ctrl(Key::F5) {
+        } else if ctrl(Key::F5)
+            || (cfg!(target_os = "macos") && take(Modifiers::COMMAND | Modifiers::SHIFT, Key::R))
+        {
             self.act(ctx, Action::HardReload);
         } else if ctrl(Key::R) || take(Modifiers::NONE, Key::F5) {
             self.act(ctx, Action::Reload);
-        } else if take(Modifiers::ALT, Key::ArrowLeft) {
+        } else if take(Modifiers::ALT, Key::ArrowLeft)
+            || (cfg!(target_os = "macos") && ctrl(Key::OpenBracket))
+        {
             self.act(ctx, Action::Back);
-        } else if take(Modifiers::ALT, Key::ArrowRight) {
+        } else if take(Modifiers::ALT, Key::ArrowRight)
+            || (cfg!(target_os = "macos") && ctrl(Key::CloseBracket))
+        {
             self.act(ctx, Action::Forward);
         } else if take(Modifiers::ALT, Key::Home) {
             self.home(ctx);
-        } else if take(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
+        } else if take(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
             self.select((self.active + self.tabs.len() - 1) % self.tabs.len());
-        } else if ctrl(Key::Tab) {
+        } else if take(Modifiers::CTRL, Key::Tab) {
             self.select((self.active + 1) % self.tabs.len());
         } else if ctrl(Key::Equals) || ctrl(Key::Plus) {
             self.act(ctx, Action::ZoomIn);
@@ -1208,7 +1240,8 @@ impl Browser {
                 .view
                 .zip(self.engine.as_ref())
                 .is_some_and(|(view, engine)| engine.editing(view));
-        if !self.suggestions.is_open()
+        if self.fullscreen.is_none()
+            && !self.suggestions.is_open()
             && !self.passwords.has_site_prompt()
             && !self.extensions.sidebar_keyboard()
             && !page_editing
@@ -1301,6 +1334,8 @@ impl eframe::App for Browser {
             }
         }
 
+        self.update_fullscreen(&ctx);
+
         ui.spacing_mut().item_spacing.y = 0.;
         let blocked = self.blocked(&ctx) || self.suggestions.is_open();
         let editing = self.editing_chrome(&ctx);
@@ -1316,10 +1351,17 @@ impl eframe::App for Browser {
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
         }
 
-        let (title_bar, body) = self.chrome(ui);
-        let resizing = window::title_bar(ui, frame, title_bar);
-        let mut body = ui.new_child(eframe::egui::UiBuilder::new().max_rect(body));
-        self.find_bar(&mut body);
+        let (body, page, resizing) = if self.fullscreen.is_some() {
+            (None, ui.max_rect(), false)
+        } else {
+            let (title_bar, body) = self.chrome(ui);
+            let resizing = window::title_bar(ui, frame, title_bar);
+            let mut body = ui.new_child(eframe::egui::UiBuilder::new().max_rect(body));
+            self.find_bar(&mut body);
+            let page = self.extensions.page_rect(body.available_rect_before_wrap());
+
+            (Some(body), page, resizing)
+        };
 
         self.wake(&ctx, self.active);
         let tab = &self.tabs[self.active];
@@ -1328,11 +1370,9 @@ impl eframe::App for Browser {
                 .iter()
                 .any(|e| matches!(e, eframe::egui::Event::WindowFocused(_)))
         });
-        if self.tabs_changed || self.shown != tab.view || focus_changed {
-            self.report_window(&ctx);
-        }
+        let report = self.tabs_changed || self.shown != tab.view || focus_changed;
+        let previous_size = self.viewport.0;
 
-        let page = self.extensions.page_rect(body.available_rect_before_wrap());
         let mut content = ui.new_child(eframe::egui::UiBuilder::new().max_rect(page));
         content.set_clip_rect(page);
         let mut forward = first_pass && !blocked && !resizing && !self.sidebar_hovered;
@@ -1349,8 +1389,19 @@ impl eframe::App for Browser {
         }
 
         let page_keys = !editing && self.passwords.page_keyboard(&ctx);
-        self.extension_sidebar(&body, page, forward, page_keys);
+        if let Some(body) = body {
+            self.extension_sidebar(&body, page, forward, page_keys);
+        }
+
         self.page(&mut content, forward, page_keys);
+        if report || previous_size != self.viewport.0 {
+            self.report_window(&ctx);
+        }
+
+        if let Some(fullscreen) = &self.fullscreen {
+            fullscreen.show_hint(&content);
+        }
+
         if !self.manager_visible() {
             self.close_manager(&ctx);
         }

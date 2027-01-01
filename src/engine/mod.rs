@@ -66,6 +66,8 @@ pub enum Event {
         opener: Option<u64>,
     },
     Activate(u64),
+    Fullscreen(u64),
+    ExitFullscreen(u64),
     Close(u64),
     UnloadReady(u64),
     Discard(u64, u64),
@@ -174,9 +176,12 @@ fn executable() -> PathBuf {
     }
 
     #[cfg(target_os = "macos")]
-    for base in [Some(PathBuf::from("/Applications")), dirs::home_dir().map(|home| home.join("Applications"))]
-        .into_iter()
-        .flatten()
+    for base in [
+        Some(PathBuf::from("/Applications")),
+        dirs::home_dir().map(|home| home.join("Applications")),
+    ]
+    .into_iter()
+    .flatten()
     {
         let path = base.join("Ladybird.app/Contents/MacOS/ladybird-hub");
         if path.is_file() {
@@ -470,27 +475,29 @@ impl Engine {
         active: usize,
         size: [u32; 2],
         focused: bool,
+        fullscreen: bool,
     ) {
-        self.send_window_report(MAIN_WINDOW, views, active, size, focused, false);
+        self.send_window_report(None, views, active, size, focused, fullscreen);
     }
 
     pub fn report_popup(&self, key: u64, view: u64, size: [u32; 2], focused: bool, closing: bool) {
-        self.send_window_report(key, &[Some(view)], 0, size, focused, closing);
+        self.send_window_report(Some((key, closing)), &[Some(view)], 0, size, focused, false);
     }
 
     fn send_window_report(
         &self,
-        key: u64,
+        popup: Option<(u64, bool)>,
         views: &[Option<u64>],
         active: usize,
         size: [u32; 2],
         focused: bool,
-        closing: bool,
+        fullscreen: bool,
     ) {
+        let (key, closing) = popup.unwrap_or((MAIN_WINDOW, false));
         let mut data = header(SERVER, server::WINDOW_DID_REPORT, 0);
         data.put(key);
-        data.put(key != MAIN_WINDOW); // Only the main window has a tab strip.
-        data.put(0u8); // Normal state
+        data.put(popup.is_some());
+        data.put(if fullscreen { 3u8 } else { 0 }); // WebView::WindowState
         data.put(focused);
         data.put(closing);
         data.put(0i32);
@@ -536,6 +543,19 @@ impl Engine {
 
     pub fn focus(&self, view: u64, focused: bool) {
         self.view(server::SET_HAS_SYSTEM_FOCUS, view, |b| b.put(focused));
+    }
+
+    pub fn deny_fullscreen(&self, view: u64) {
+        self.view(server::DENY_FULLSCREEN_WINDOW, view, |_| {});
+    }
+
+    pub fn exit_fullscreen(&self, view: u64) {
+        self.view(server::EXIT_FULLSCREEN, view, |_| {});
+    }
+
+    pub fn set_fullscreen(&self, view: u64, fullscreen: bool) {
+        // Web::ViewportIsFullscreen has Yes = 0 and No = 1.
+        self.view(server::SET_IS_FULLSCREEN, view, |b| b.put(!fullscreen));
     }
 
     pub fn resize(&self, view: u64, [w, h]: [u32; 2], scale: f32) {
@@ -1039,11 +1059,8 @@ impl Engine {
                     _ => CursorIcon::Default,
                 },
             ),
-            client::FULLSCREEN_WINDOW => {
-                self.view(server::DENY_FULLSCREEN_WINDOW, view, |_| {});
-
-                return Ok(None);
-            }
+            client::FULLSCREEN_WINDOW => Event::Fullscreen(view),
+            client::EXIT_FULLSCREEN_WINDOW => Event::ExitFullscreen(view),
             client::CRASH_OVERLAY_STATE_CHANGE => Event::Crash(view, r.u8()? != 0),
             _ => return Ok(None),
         };

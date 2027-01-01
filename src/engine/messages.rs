@@ -87,7 +87,9 @@ pub mod server {
     pub const SET_MARKED_TEXT_FROM_INPUT_METHOD: u32 = 218;
     pub const COMMIT_TEXT_FROM_INPUT_METHOD: u32 = 219;
     pub const TOGGLE_PAGE_MUTE_STATE: u32 = 220;
+    pub const EXIT_FULLSCREEN: u32 = 224;
     pub const DENY_FULLSCREEN_WINDOW: u32 = 225;
+    pub const SET_IS_FULLSCREEN: u32 = 228;
 }
 
 // HubClient.ipc
@@ -166,6 +168,7 @@ pub mod client {
     pub const ACCESSIBILITY_TREE_CHANGED: u32 = 196;
     pub const ACCESSIBILITY_FOCUS_CHANGED: u32 = 197;
     pub const FULLSCREEN_WINDOW: u32 = 203;
+    pub const EXIT_FULLSCREEN_WINDOW: u32 = 204;
     pub const REQUEST_DISPLAY_CAPTURE_CHOICE: u32 = 208;
     pub const REQUEST_PASTE_CONFIRMATION: u32 = 210;
     pub const REQUEST_SELECT_DROPDOWN: u32 = 216;

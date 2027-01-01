@@ -89,7 +89,7 @@ impl Browser {
                     |ui| {
                         if ui
                             .add_sized([72., 28.], Button::new(ui.searchable_text("Clear…")))
-                            .on_hover_text("Ctrl+Shift+Delete")
+                            .on_hover_text(command_key!("Shift+Delete"))
                             .clicked()
                         {
                             self.open(ui.ctx(), self.active, CLEAR_DATA.into(), None);

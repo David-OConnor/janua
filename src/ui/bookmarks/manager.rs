@@ -372,11 +372,11 @@ impl BookmarkUi {
 
         ui.horizontal(|ui| {
             for (label, hint, enabled, command) in [
-                ("Cut", "Cut (Ctrl+X)", any, Action::Cut),
-                ("Copy", "Copy (Ctrl+C)", any, Action::Copy),
+                ("Cut", command_key!("Cut (", "X)"), any, Action::Cut),
+                ("Copy", command_key!("Copy (", "C)"), any, Action::Copy),
                 (
                     "Paste",
-                    "Paste into folder (Ctrl+V)",
+                    command_key!("Paste into folder (", "V)"),
                     self.clipboard.is_some(),
                     Action::Paste(self.paste_folder().clone()),
                 ),
@@ -794,7 +794,15 @@ impl BookmarkUi {
         } else if let Some(Clipboard::Copy(items)) = &self.clipboard {
             format!("{} copied   ·   Choose a folder and paste", items.len())
         } else {
-            "Ctrl-click to toggle  ·  Shift-click for a range  ·  Ctrl+A for all  ·  Double-click to open  ·  Drag to move".into()
+            let key = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+
+            format!(
+                "{key}-click to toggle  ·  Shift-click for a range  ·  {key}+A for all  ·  Double-click to open  ·  Drag to move"
+            )
         };
 
         ui.add(egui::Label::new(egui::RichText::new(&message).color(palette(ui).muted)).truncate())
