@@ -69,6 +69,10 @@ impl PopupWindow {
         }
 
         let view = self.panel.view;
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F5)) {
+            engine.act(view, Action::HardReload);
+        }
+
         let rect = ui.available_rect_before_wrap();
         let size = [rect.width(), rect.height()].map(|v| v.round().max(1.) as u32);
         let focused = ui.input(|i| i.focused);

@@ -648,7 +648,7 @@ impl Browser {
 
         if let (Some(engine), Some(view)) = (&self.engine, tab.view) {
             engine.act(view, action);
-        } else if matches!(action, Action::Reload) && !tab.url.is_empty() {
+        } else if matches!(action, Action::Reload | Action::HardReload) && !tab.url.is_empty() {
             self.navigate(ctx, &tab.url.clone());
         }
     }
@@ -1156,6 +1156,8 @@ impl Browser {
             self.bookmark_ui.manage = true;
         } else if ctrl(Key::D) {
             self.bookmark();
+        } else if ctrl(Key::F5) {
+            self.act(ctx, Action::HardReload);
         } else if ctrl(Key::R) || take(Modifiers::NONE, Key::F5) {
             self.act(ctx, Action::Reload);
         } else if take(Modifiers::ALT, Key::ArrowLeft) {

@@ -112,6 +112,7 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    HardReload,
     Stop,
     ZoomIn,
     ZoomOut,
@@ -569,7 +570,7 @@ impl Engine {
     pub fn act(&self, view: u64, action: Action) {
         let id = match action {
             Action::Back | Action::Forward => server::TRAVERSE_THE_HISTORY_BY_DELTA,
-            Action::Reload => server::RELOAD,
+            Action::Reload | Action::HardReload => server::RELOAD,
             Action::Stop => server::STOP_LOADING,
             Action::Cut => server::CUT_SELECTION,
             Action::Copy => server::COPY_SELECTION,
@@ -586,6 +587,7 @@ impl Engine {
             Action::Back => b.put(-1),
             Action::Forward => b.put(1),
             Action::Reload => b.put(false),
+            Action::HardReload => b.put(true),
             _ => {}
         });
     }

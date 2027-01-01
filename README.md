@@ -9,9 +9,9 @@ Built on top of [LibWebView](https://github.com/LadybirdBrowser/ladybird/tree/ma
 
 ## Goals
 - Fast and responsive
-- Small memory footprint and executable size
-- User-first; puts user priorities over that of website developers
-- Easy-to-use UI with a well-chosen set of features
+- Small memory footprint
+- User-first; puts user priorities over that of website developers and corporate stakeholders
+- Easy-to-use UI with a curated feature set
 - Powerful bookmark management
 
 
@@ -43,15 +43,15 @@ Compile from source; see the *Compiling* section below.
 ## UI departures from Ladybird
 
 ### Password management
-Janua includes a Firefox-like / Chrome-like username and password management system.
+Firefox-like / Chrome-like username and password management
 
 ### Bookmarks
-It's easy to choose the folder you're looking for when adding a bookmark. More intuitive bookmark management and organization tools.
+It's easy to choose the folder you're looking for when adding a bookmark. Intuitive bookmark management and organization tools.
 
-Bookmark bar icons display reliably after an import, and without pre-loading each page. They periodically synchronize, handling cases where the upstream icon changes.
+Bookmark bar icons display reliably. They periodically synchronize, handling cases where the icon changes.
 
 ### Sync
-Janua supports syncing  bookmarks, extensions, and tabs through an integrated web service.
+Can sync bookmarks, settings, extensions, and tabs through an integrated web service.
 
 ### URL bar autocomplete
 Press `Tab` to clear and focus the address bar. Type a few characters, then press `Tab` again to open the first suggestion.
