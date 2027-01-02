@@ -1,47 +1,18 @@
 //! This module handles dragging files from your OS into the browser window. E.g. for
 //! uploading files to cloud services, email attachments, etc.
 
-use std::{fs::File, path::PathBuf};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use eframe::egui::{HoveredFile, InputState, Pos2, Rect, pos2};
 
 use super::{
     Engine, Input, Outgoing,
     input::modifiers,
     messages::server,
-    platform::Attachment,
+    uploads::{MAX_FILES, check_count, put_files},
     wire::{MAX_INLINE, SERVER, Wire, header, put_utf16},
 };
-
-// One SCM_RIGHTS message on Linux. Other transports use Ladybird's attachment limit.
-const MAX_FILES: usize = if cfg!(target_os = "linux") {
-    253
-} else {
-    16_000
-};
-
-pub(super) fn open_files(paths: &[PathBuf]) -> Result<Vec<Attachment>> {
-    let mut handles = Vec::with_capacity(paths.len());
-    for path in paths {
-        ensure!(
-            path.is_file(),
-            "Can't drop {}. Choose a regular file.",
-            path.display()
-        );
-
-        let file = File::open(path).with_context(|| format!("Can't open {}", path.display()))?;
-
-        #[cfg(windows)]
-        handles.push(file.into());
-        #[cfg(target_os = "linux")]
-        handles.push(file);
-        #[cfg(target_os = "macos")]
-        handles.push(super::platform::file_port(file)?);
-    }
-
-    Ok(handles)
-}
 
 // winit reports paths but no positions. The OS may capture all pointer motion during a drag.
 #[cfg(windows)]
@@ -110,13 +81,15 @@ impl Target {
         #[cfg(target_os = "macos")]
         let screen = screen * input.viewport().native_pixels_per_point?;
 
-        let pos = screen / scale - window.min.to_vec2();
-        if !rect.contains(pos) {
+        // Ladybird ignores the entire drag if it starts outside the viewport.
+        let page = (screen - (window.min + rect.min.to_vec2()) * scale).round();
+        let size = (rect.size() * scale).round();
+        if !(0.0..size.x).contains(&page.x) || !(0.0..size.y).contains(&page.y) {
             return None;
         }
 
         Some(Self {
-            page: ((pos - rect.min) * scale).to_pos2(),
+            page: page.to_pos2(),
             screen,
             modifiers: modifiers(input.modifiers),
         })
@@ -161,15 +134,7 @@ impl Input {
                     data.put(false);
                 }
             }
-            Drag::Start(files) => {
-                data.put(files.len() as u32);
-                for path in files {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    put_utf16(&mut data, &name);
-                    data.put(0u8); // Attached IPC::File
-                    data.put(false); // No last-modified override
-                }
-            }
+            Drag::Start(files) => put_files(&mut data, files),
             _ => data.put(0u32),
         }
         data.put(0u64);
@@ -199,7 +164,7 @@ impl Input {
         } else {
             None
         };
-        
+
         let Some(target) = target else {
             self.cancel_file_drag(engine, view);
 
@@ -208,10 +173,7 @@ impl Input {
 
         if !dropped.is_empty() {
             self.cancel_file_drag(engine, view);
-            ensure!(
-                dropped.len() <= MAX_FILES,
-                "Drop at most {MAX_FILES} files at once."
-            );
+            check_count(dropped.len())?;
 
             let files: Vec<_> = dropped.iter().map(|file| file.path().to_owned()).collect();
             let start = self.drag_event(view, target, Drag::Start(&files));

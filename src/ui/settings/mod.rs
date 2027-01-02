@@ -244,7 +244,10 @@ impl Browser {
                 .max_rect(body),
         );
         if self.settings.passwords_visible() {
-            if let Some(url) = self.passwords.show(&mut content, &mut self.preferences) {
+            if let Some(url) =
+                self.passwords
+                    .show(&mut content, &mut self.preferences, &mut self.history)
+            {
                 let index = self.add_tab(false);
                 self.open(ui.ctx(), index, url, None);
             }

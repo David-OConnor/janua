@@ -27,6 +27,7 @@ use super::{
     settings::{SettingsText, task::Task},
 };
 use crate::{
+    history::History,
     passwords::{Vault, check_new_key, primary_password_hint},
     profile::{AutoLock, PasswordSettings, Preferences, Store},
     ui::theme::{PRIMARY, palette},
@@ -180,7 +181,12 @@ impl PasswordUi {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, prefs: &mut Store<Preferences>) -> Option<String> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        prefs: &mut Store<Preferences>,
+        history: &mut History,
+    ) -> Option<String> {
         ui.spacing_mut().item_spacing.y = 9.;
         ui.spacing_mut().button_padding = vec2(12., 6.);
         ui.spacing_mut().interact_size.y = 28.;
@@ -198,6 +204,12 @@ impl PasswordUi {
 
         if ui.input(|i| i.focused && !i.events.is_empty()) {
             manager.activity = Instant::now();
+        }
+
+        if !self.private
+            && let Err(err) = manager.refresh_titles(history)
+        {
+            manager.error = Some(err.to_string());
         }
 
         match manager.show(ui, prefs, self.private)? {

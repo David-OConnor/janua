@@ -41,7 +41,7 @@ use eframe::egui::{
 
 use crate::{
     bookmarks::Bookmarks,
-    engine::{Action, CLEAR_DATA, Discarded, Engine, Event, Input},
+    engine::{Action, CLEAR_DATA, Discarded, Engine, Event, FilePicker, Input},
     favicon::Favicon,
     history::History,
     navigation::{HISTORY, destination, same_site, saved_url},
@@ -764,6 +764,28 @@ impl Browser {
         self.engine.as_ref().unwrap().unload(view);
     }
 
+    fn pick_files(&self, frame: &eframe::Frame, picker: FilePicker) -> Vec<PathBuf> {
+        let tab = &self.tabs[self.active];
+        if tab.view != Some(picker.view) || tab.crashed {
+            return Vec::new();
+        }
+
+        let mut dialog = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_title("File Upload");
+        if !picker.extensions.is_empty() {
+            dialog = dialog
+                .add_filter("Accepted files", &picker.extensions)
+                .add_filter("All files", &["*"]);
+        }
+
+        if picker.multiple {
+            dialog.pick_files().unwrap_or_default()
+        } else {
+            dialog.pick_file().into_iter().collect()
+        }
+    }
+
     fn handle(&mut self, ctx: &Context, frame: &eframe::Frame, event: Event) {
         match event {
             Event::Created { request, view }
@@ -858,6 +880,13 @@ impl Browser {
                     .as_ref()
                     .unwrap()
                     .answer_download_path(request, path.as_deref());
+            }
+            Event::FilePicker(request, picker) => {
+                let files = self.pick_files(frame, picker);
+                self.engine
+                    .as_ref()
+                    .unwrap()
+                    .answer_file_picker(request, files);
             }
             Event::Close(view) | Event::Crash(view, true)
                 if self.extensions.manager_view() == Some(view) =>

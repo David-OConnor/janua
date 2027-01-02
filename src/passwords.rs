@@ -40,6 +40,7 @@ pub struct Vault {
 pub struct Login {
     pub id: i64,
     pub name: String,
+    pub page_title: Option<String>,
     pub origin: String,
     pub username: String,
     pub created: i64,
@@ -48,14 +49,18 @@ pub struct Login {
 }
 
 impl Login {
-    pub fn title(&self) -> &str {
-        if !self.name.is_empty() {
-            return &self.name;
-        }
-
+    pub fn host(&self) -> &str {
         self.origin
             .split_once("://")
             .map_or(&self.origin, |(_, host)| host)
+    }
+
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() {
+            return self.page_title.as_deref().unwrap_or_else(|| self.host());
+        }
+
+        &self.name
     }
 }
 
@@ -270,6 +275,7 @@ impl Vault {
             Ok(Login {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                page_title: None,
                 origin: row.get(2)?,
                 username: row.get(3)?,
                 created: row.get(4)?,

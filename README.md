@@ -38,6 +38,7 @@ Compile from source; see the *Compiling* section below.
 
 ## Not included
 - Developer tools
+- File viewers for PDFs etc
 
 
 ## UI departures from Ladybird
@@ -54,9 +55,9 @@ Bookmark bar icons display reliably. They periodically synchronize, handling cas
 Can sync bookmarks, settings, extensions, and tabs through an integrated web service.
 
 ### URL bar autocomplete
-Press `Tab` to clear and focus the address bar. Type a few characters, then press `Tab` again to open the first suggestion.
+Press `Tab` to clear and focus the address bar. Type a few characters, then press `Tab` again to open the first suggestion. It will suggest items based on URL, page title, and bookmark name. This implies you may wish to bookmark pages you view occasionally, but wouldn't normally navigate to from menus, as the bar autocomplete can find them quickly.
 
-Can select between bookmarks only, or bookmarks and history. Control over how far back in history it looks. "Tab" navigates to the closest match.
+Can select in settings between bookmarks only, or bookmarks and history. Control over how far back in history it looks. "Tab" navigates to the closest match.
 
 ### Extensions
 Can search for extensions from *Firefox Addons*, and install/uninstall directly from the settings window.

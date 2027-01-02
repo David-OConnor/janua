@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, path::PathBuf, time::Instant};
+use std::{cmp::Reverse, collections::HashMap, path::PathBuf, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
@@ -10,10 +10,41 @@ use zeroize::Zeroizing;
 
 use super::{Copied, Icon, SettingsText, Transfer, button, enter, field, icons, input, primary};
 use crate::{
+    history::History,
     passwords::{Entry, Login, Vault, generate, primary_password_hint},
     profile::{AutoLock, PasswordSettings, Preferences, Store},
-    ui::theme::palette,
+    ui::{chrome::caption_at_size, theme::palette},
 };
+
+const ROW_HEIGHT: f32 = 62.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum SearchScope {
+    Website,
+    Username,
+    Both,
+}
+
+impl SearchScope {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Website => "Website",
+            Self::Username => "Username",
+            Self::Both => "Both",
+        }
+    }
+
+    fn matches(self, login: &Login, query: &str) -> bool {
+        let contains = |text: &str| text.to_lowercase().contains(query);
+        let website = || contains(login.title()) || contains(&login.origin);
+
+        match self {
+            Self::Website => website(),
+            Self::Username => contains(&login.username),
+            Self::Both => website() || contains(&login.username),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Sort {
@@ -59,8 +90,10 @@ pub(super) struct Manager {
     pub(super) error: Option<String>,
     message: Option<(Instant, String)>,
     pub(super) logins: Vec<Login>,
+    title_revision: Option<u64>,
     filtered: Vec<usize>,
     sort: Sort,
+    scope: SearchScope,
     query: String,
     selected: Option<usize>,
     entry: Entry,
@@ -83,8 +116,10 @@ impl Manager {
             error: None,
             message: None,
             logins: Vec::new(),
+            title_revision: None,
             filtered: Vec::new(),
             sort: Sort::Name,
+            scope: SearchScope::Website,
             query: String::new(),
             selected: None,
             entry: Entry::default(),
@@ -130,6 +165,7 @@ impl Manager {
 
     fn reload(&mut self, select: Option<i64>) -> Result<()> {
         self.logins = self.vault.list()?;
+        self.title_revision = None;
         self.selected = None;
         self.entry = Entry::default();
         self.switch(Panel::Details);
@@ -167,11 +203,48 @@ impl Manager {
         // Keep any open editor and its selection intact.
         let selected = self.selected.map(|i| self.logins[i].id);
         self.logins = self.vault.list()?;
+        self.title_revision = None;
         self.selected = self
             .logins
             .iter()
             .position(|login| Some(login.id) == selected);
         self.filter();
+
+        Ok(())
+    }
+
+    pub(super) fn refresh_titles(&mut self, history: &mut History) -> Result<()> {
+        if !self.browsing() || self.title_revision == Some(history.revision()) {
+            return Ok(());
+        }
+
+        let mut titles = HashMap::new();
+        let mut changed = false;
+        for login in &mut self.logins {
+            if login.name.is_empty() && !login.origin.is_empty() {
+                let title = titles
+                    .entry(&login.origin)
+                    .or_insert_with(|| history.site_title(&login.origin).unwrap_or_default());
+                if login.page_title != *title {
+                    login.page_title.clone_from(title);
+                    changed = true;
+                }
+            }
+        }
+
+        self.title_revision = Some(history.revision());
+        if changed {
+            self.filter();
+            self.select_match()?;
+        }
+
+        Ok(())
+    }
+
+    fn select_match(&mut self) -> Result<()> {
+        if self.selected.is_none_or(|i| !self.filtered.contains(&i)) {
+            self.select(self.filtered.first().copied())?;
+        }
 
         Ok(())
     }
@@ -195,12 +268,7 @@ impl Manager {
             .iter()
             .enumerate()
             .filter_map(|(i, login)| {
-                let matches = query.is_empty()
-                    || [&login.name, &login.username, &login.origin]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&query));
-
-                matches.then_some(i)
+                (query.is_empty() || self.scope.matches(login, &query)).then_some(i)
             })
             .collect();
 
@@ -370,45 +438,70 @@ impl Manager {
         }
     }
 
+    fn search_bar(&mut self, ui: &mut Ui) -> bool {
+        const SCOPE_WIDTH: f32 = 100.;
+        const ADD_WIDTH: f32 = 40.;
+
+        ui.spacing_mut().button_padding.x = 8.;
+        let width =
+            ui.available_width() - SCOPE_WIDTH - ADD_WIDTH - 2. * ui.spacing().item_spacing.x;
+        let hint = if width < 144. {
+            "Search"
+        } else {
+            "Search passwords"
+        };
+        let edit = TextEdit::singleline(&mut self.query)
+            .hint_text(hint)
+            .desired_width(width)
+            .margin(egui::Margin {
+                left: 30,
+                right: 9,
+                top: 8,
+                bottom: 8,
+            });
+        let search = input(ui, edit);
+        icons::draw(
+            ui.painter(),
+            search.rect.left_center() + vec2(15., 0.),
+            Icon::Search,
+            palette(ui).muted,
+            0.74,
+        );
+
+        let old_scope = self.scope;
+        ComboBox::from_id_salt("search_logins_by")
+            .selected_text(ui.searchable_text(self.scope.label()))
+            .width(SCOPE_WIDTH)
+            .show_ui(ui, |ui| {
+                for scope in [
+                    SearchScope::Website,
+                    SearchScope::Username,
+                    SearchScope::Both,
+                ] {
+                    ui.selectable_value(&mut self.scope, scope, scope.label());
+                }
+            });
+
+        if ui
+            .add(
+                egui::Button::new(RichText::new("+").size(16.).color(palette(ui).blue))
+                    .min_size(vec2(ADD_WIDTH, 29.))
+                    .corner_radius(18.)
+                    .stroke((1., palette(ui).blue)),
+            )
+            .on_hover_text("Add a password")
+            .clicked()
+        {
+            self.entry = Entry::default();
+            self.switch(Panel::Edit(None));
+            self.narrow_details = true;
+        }
+
+        search.changed() || self.scope != old_scope
+    }
+
     fn list(&mut self, ui: &mut Ui) -> Result<()> {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 40. - ui.spacing().item_spacing.x;
-            let edit = TextEdit::singleline(&mut self.query)
-                .hint_text("Search passwords")
-                .desired_width(width)
-                .margin(egui::Margin {
-                    left: 30,
-                    right: 9,
-                    top: 8,
-                    bottom: 8,
-                });
-            let search = input(ui, edit);
-            icons::draw(
-                ui.painter(),
-                search.rect.left_center() + vec2(15., 0.),
-                Icon::Search,
-                palette(ui).muted,
-                0.74,
-            );
-            changed = search.changed();
-
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("+").size(16.).color(palette(ui).blue))
-                        .min_size(vec2(40., 29.))
-                        .corner_radius(18.)
-                        .stroke((1., palette(ui).blue)),
-                )
-                .on_hover_text("Add a password")
-                .clicked()
-            {
-                self.entry = Entry::default();
-                self.switch(Panel::Edit(None));
-                self.narrow_details = true;
-            }
-        });
-
+        let mut changed = ui.horizontal(|ui| self.search_bar(ui)).inner;
         let old_sort = self.sort;
         ui.horizontal(|ui| {
             ui.searchable_label(RichText::new("Sort by").color(palette(ui).muted).size(12.));
@@ -426,6 +519,12 @@ impl Manager {
                         ui.selectable_value(&mut self.sort, sort, sort.label());
                     }
                 });
+
+            changed |= self.sort != old_sort;
+            if changed {
+                self.filter();
+            }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let count = self.filtered.len();
                 let label = if ui.available_width() < 97. {
@@ -442,11 +541,9 @@ impl Manager {
                 );
             });
         });
-        if changed || old_sort != self.sort {
-            self.filter();
-            if self.selected.is_none_or(|i| !self.filtered.contains(&i)) {
-                self.select(self.filtered.first().copied())?;
-            }
+
+        if changed {
+            self.select_match()?;
         }
 
         ui.separator();
@@ -457,14 +554,15 @@ impl Manager {
                 "No matching passwords."
             });
         }
+
         let mut clicked = None;
         ui.spacing_mut().item_spacing.y = 2.;
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
-        if changed || old_sort != self.sort {
+        if changed {
             scroll = scroll.vertical_scroll_offset(0.);
         }
 
-        scroll.show_rows(ui, 52., self.filtered.len(), |ui, rows| {
+        scroll.show_rows(ui, ROW_HEIGHT, self.filtered.len(), |ui, rows| {
             for &i in &self.filtered[rows] {
                 let selected = self.selected == Some(i) && !matches!(self.panel, Panel::Edit(None));
                 if row(ui, &self.logins[i], selected) {
@@ -646,6 +744,9 @@ impl Manager {
         let login = &self.logins[self.selected.unwrap()];
         ui.searchable_label(RichText::new("Remove this password?").heading());
         ui.searchable_label(login.title());
+        if login.page_title.is_some() {
+            ui.searchable_label(&login.origin);
+        }
         ui.searchable_label(&login.username);
         ui.searchable_label("This permanently removes the saved login from this device.");
 
@@ -938,7 +1039,8 @@ fn timeline(ui: &mut Ui, login: &Login) {
 }
 
 fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
-    let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
+    let (rect, hit) =
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     if selected || hit.hovered() {
         let color = if selected {
             palette(ui).selected
@@ -947,6 +1049,7 @@ fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
         };
         ui.painter().rect_filled(rect, 7., color);
     }
+
     let icon = if login.origin.is_empty() {
         Icon::Key
     } else {
@@ -959,23 +1062,29 @@ fn row(ui: &mut Ui, login: &Login, selected: bool) -> bool {
         palette(ui).blue,
         0.9,
     );
-    let text = ui.painter().with_clip_rect(rect.shrink(4.));
+
+    let text = rect
+        .with_min_x(rect.left() + 35.)
+        .with_max_x(rect.right() - 8.);
+    let title = login.title();
+    let host = login.host();
+    let offset = if !host.is_empty() && host != title {
+        caption_at_size(ui, text, host, palette(ui).muted, 12.);
+        17.
+    } else {
+        9.
+    };
+
     let user = if login.username.is_empty() {
         "(no username)"
     } else {
         &login.username
     };
-    for (label, offset, size, color) in [
-        (login.title(), -9., 14., palette(ui).ink),
-        (user, 9., 12., palette(ui).muted),
+    for (label, y, size, color) in [
+        (title, -offset, 14., palette(ui).ink),
+        (user, offset, 12., palette(ui).muted),
     ] {
-        text.text(
-            rect.left_center() + vec2(35., offset),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(size),
-            color,
-        );
+        caption_at_size(ui, text.translate(vec2(0., y)), label, color, size);
     }
 
     hit.on_hover_cursor(CursorIcon::PointingHand).clicked()

@@ -3,7 +3,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use chrono::Utc;
-use rusqlite::{Connection, Result, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Result, ToSql, params};
 use serde::Serialize;
 use url::Url;
 
@@ -171,6 +171,27 @@ impl History {
         }
 
         Ok(self.recent.as_deref().unwrap())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.db.as_ref().map_or(0, Connection::total_changes)
+    }
+
+    pub fn site_title(&mut self, origin: &str) -> Result<Option<String>> {
+        if self.db.is_none() && !self.path.is_file() {
+            return Ok(None);
+        }
+
+        // Prefer the home page, then the latest title from this exact origin.
+        let home = format!("{origin}/");
+        let end = format!("{home}{}", char::MAX);
+        let mut stmt = self.connection()?.prepare_cached(
+            "SELECT trim(title) FROM pages
+             WHERE url BETWEEN ?1 AND ?2 AND trim(title) NOT IN ('', url)
+             ORDER BY url = ?1 DESC, visited_ns DESC LIMIT 1",
+        )?;
+
+        stmt.query_row([home, end], |row| row.get(0)).optional()
     }
 
     pub fn entries(&mut self, query: &str, offset: u32, limit: u32) -> Result<Vec<Entry>> {

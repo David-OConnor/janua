@@ -23,6 +23,7 @@ mod platform;
 mod platform;
 mod settings;
 mod surface;
+mod uploads;
 mod wire;
 
 use std::{
@@ -45,6 +46,7 @@ pub use memory::Discarded;
 use messages::{client, server};
 pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
 use surface::Surface;
+pub use uploads::FilePicker;
 use wire::{CLIENT, Packet, Reader, SERVER, Wire, header};
 
 use crate::profile::DeveloperExtension;
@@ -103,6 +105,7 @@ pub enum Event {
     HistoryCleared(i64),
     DownloadStarted,
     DownloadPath(u64, PathBuf),
+    FilePicker(u64, FilePicker),
     TimeRange(TimeRangeMenu),
     Hover(u64, String),
     Tooltip(u64, String),
@@ -202,6 +205,10 @@ enum Outgoing {
     },
     DropFiles {
         events: [Vec<u8>; 4],
+        files: Vec<PathBuf>,
+    },
+    PickedFiles {
+        request: u64,
         files: Vec<PathBuf>,
     },
 }
@@ -327,18 +334,31 @@ fn connect(
     writer.send(&header(SERVER, server::UI_DID_START, 0), &[])?;
 
     thread::spawn(move || {
+        let report_error = |err: anyhow::Error| {
+            let _ = forms.try_send(Event::Notice(format!("{err:#}")));
+            ctx.request_repaint();
+        };
+
         for command in commands {
             let result = match command {
                 Outgoing::Message(data) => writer.send(&data, &[]),
                 Outgoing::Theme { data, theme } => {
                     platform::theme(&theme).and_then(|handle| writer.send(&data, &[handle]))
                 }
+                Outgoing::PickedFiles { request, files } => {
+                    match uploads::open_selection(request, &files) {
+                        Ok(reply) => writer.send(&reply.bytes, &reply.handles),
+                        Err(err) => {
+                            report_error(err);
+                            writer.send(&uploads::picker_reply(request, &[]), &[])
+                        }
+                    }
+                }
                 Outgoing::DropFiles { events, files } => {
-                    let handles = match drag::open_files(&files) {
+                    let handles = match uploads::open_files(&files) {
                         Ok(handles) => handles,
                         Err(err) => {
-                            let _ = forms.try_send(Event::Notice(format!("{err:#}")));
-                            ctx.request_repaint();
+                            report_error(err);
                             continue;
                         }
                     };
@@ -788,6 +808,19 @@ impl Engine {
 
             if id == client::APP_ASK_USER_FOR_DOWNLOAD_PATH {
                 return Ok(Some(Event::DownloadPath(request, r.text()?.into())));
+            }
+
+            if id == client::REQUEST_FILE_PICKER {
+                return match FilePicker::read(r) {
+                    Ok(picker) => Ok(Some(Event::FilePicker(request, picker))),
+                    Err(err) => {
+                        self.answer_file_picker(request, Vec::new());
+
+                        Ok(Some(Event::Notice(format!(
+                            "Can't open file picker. {err}"
+                        ))))
+                    }
+                };
             }
 
             if id == client::REQUEST_SELECT_DROPDOWN

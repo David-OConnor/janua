@@ -172,6 +172,7 @@ pub mod client {
     pub const EXIT_FULLSCREEN_WINDOW: u32 = 204;
     pub const REQUEST_DISPLAY_CAPTURE_CHOICE: u32 = 208;
     pub const REQUEST_PASTE_CONFIRMATION: u32 = 210;
+    pub const REQUEST_FILE_PICKER: u32 = 213;
     pub const REQUEST_SELECT_DROPDOWN: u32 = 216;
     pub const FIND_IN_PAGE: u32 = 220;
     pub const CRASH_OVERLAY_STATE_CHANGE: u32 = 224;

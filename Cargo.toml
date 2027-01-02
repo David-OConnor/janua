@@ -16,6 +16,7 @@ eframe = { version = "0.38", default-features = false, features = ["clipboard", 
 html5ever = "0.40"
 image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "gif", "webp"] }
 keyring-core = "1"
+mime_guess2 = "2.3"
 resvg = { version = "0.51", default-features = false }
 rand = "0.10"
 rfd = "0.18"
