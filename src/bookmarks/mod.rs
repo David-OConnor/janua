@@ -1,3 +1,9 @@
+//! State and logic for managing bookmarks of websites.  Includes bookmarked websites, folders
+//! to store them in, and relevant structure.
+//!
+//! This is relatively standard, representing a bookmark system which has been prevalent in
+//! web browsers for decades.
+
 pub mod html;
 
 use std::{
@@ -33,7 +39,8 @@ impl Dates {
     }
 }
 
-/// A bookmarked website.
+/// A bookmarked website. Includes selected metadata; a baseline of what is common in
+/// other browsers, and our own adjustments (additions?) as required, e.g. for UI features.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Bookmark {
     #[serde(default, skip_serializing_if = "String::is_empty")]

@@ -40,11 +40,11 @@ pub struct Form {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum FormAction {
-    Offer {
-        request: u64,
-        username_only: bool,
-    },
+    Offer(Offer),
     Cancel {
+        request: u64,
+    },
+    Used {
         request: u64,
     },
     Submit {
@@ -53,9 +53,19 @@ pub enum FormAction {
     },
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub struct Offer {
+    pub request: u64,
+    pub username_only: bool,
+    pub autofill: bool,
+    pub filled: Option<i64>,
+}
+
 #[derive(Serialize)]
 pub struct Fill {
     pub request: u64,
+    pub id: i64,
+    pub automatic: bool,
     pub username: String,
     pub password: Option<Zeroizing<String>>,
 }

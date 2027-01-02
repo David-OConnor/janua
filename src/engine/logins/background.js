@@ -4,11 +4,16 @@ const requests = new Map();
 const firstSteps = new Map();
 let next = 0;
 
-host.onMessage.addListener(({ request, username, password }) => {
+host.onMessage.addListener(({ request, id, automatic, username, password }) => {
     const reply = requests.get(request);
     if (!reply) return;
 
-    reply.port.postMessage({ username, password, serial: reply.serial });
+    if (automatic && reply.passwordOnly) {
+        const step = firstSteps.get(reply.port.sender.tab.id);
+        if (step?.origin === reply.port.sender.origin && step.username !== username) return;
+    }
+
+    reply.port.postMessage({ id, automatic, username, password, serial: reply.serial });
 });
 
 browser.runtime.onConnect.addListener(port => {
@@ -33,10 +38,14 @@ browser.runtime.onConnect.addListener(port => {
             if (requests.get(request)?.serial !== message.serial) {
                 requests.delete(request);
                 request = ++next;
-                requests.set(request, { port, serial: message.serial });
+                requests.set(request, { port, serial: message.serial, passwordOnly: message.passwordOnly });
             }
             host.postMessage({ kind: "offer", view, origin, request,
-                username_only: message.usernameOnly, bounds: message.bounds });
+                username_only: message.usernameOnly, bounds: message.bounds,
+                autofill: message.autofill, filled: message.filled });
+        } else if (message.kind === "used" && requests.get(request)?.serial === message.serial) {
+            firstSteps.delete(view);
+            host.postMessage({ kind: "used", view, origin, request });
         } else if (message.kind === "username") {
             // A username-first sign-in may navigate to a separate password form.
             const step = { origin, username: message.username };

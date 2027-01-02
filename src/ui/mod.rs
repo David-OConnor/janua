@@ -1054,6 +1054,11 @@ impl Browser {
                     panel.tooltip.clear();
                 }
             }
+            Event::UnhandledFind(view) => {
+                if self.page_for_find_shortcut(ctx) == Some(view) && !self.blocked(ctx) {
+                    self.open_find(ctx);
+                }
+            }
             Event::Find(view, index, total) => {
                 if let Some(i) = self.by_view(view)
                     && !self.tabs[i].find.query.is_empty()
@@ -1155,8 +1160,12 @@ impl Browser {
         let take = |m, key| ctx.input_mut(|i| i.consume_key(m, key));
         let ctrl = |key| take(Modifiers::COMMAND, key);
 
-        if ctrl(Key::F) {
-            self.focus_find = true;
+        if find::shortcut_pressed(ctx) {
+            // Leave the key for the focused page. Ladybird returns it if unused.
+            if self.page_for_find_shortcut(ctx).is_none() {
+                ctrl(Key::F);
+                self.focus_find = true;
+            }
         } else if ctrl(history::SHORTCUT.0) {
             self.view_history(ctx);
         } else if ctrl(Key::J) {

@@ -5,7 +5,7 @@ use eframe::egui::{
 use super::{
     Action, Engine, PasteMode, drag,
     messages::server,
-    wire::{self, Wire},
+    wire::{self, Reader, Wire},
 };
 
 #[derive(Default)]
@@ -65,6 +65,20 @@ fn code(key: Key) -> u8 {
         _ if (Key::F1..=Key::F12).contains(&key) => 0x70 + key as u8 - Key::F1 as u8,
         _ => 0,
     }
+}
+
+pub(super) fn is_find_key_down(mut r: Reader<'_>) -> anyhow::Result<bool> {
+    r.take(24)?; // Request, view and input IDs
+    let key_down = r.u8()? == 0;
+    let key = r.u8()?;
+    let mods = r.u32()?;
+    let command = if cfg!(target_os = "macos") {
+        Modifiers::MAC_CMD
+    } else {
+        Modifiers::CTRL
+    };
+
+    Ok(key_down && key == code(Key::F) && mods == modifiers(command))
 }
 
 #[derive(Default)]

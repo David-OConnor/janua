@@ -1,6 +1,6 @@
 use eframe::egui::{
-    Align2, Checkbox, Context, Frame, Id, Key, Margin, Modifiers, Panel, Rect, Response, RichText,
-    TextEdit, Ui, pos2, text::CCursorRange, vec2,
+    Align2, Checkbox, Context, Event, Frame, Id, Key, Margin, Modifiers, Panel, Rect, Response,
+    RichText, TextEdit, Ui, pos2, text::CCursorRange, vec2,
 };
 
 use super::{
@@ -15,6 +15,15 @@ use crate::{
 
 // Leave room for the header and up to four UTF-16 bytes per character on Linux.
 const MAX_QUERY: usize = 16_000;
+
+pub(super) fn shortcut_pressed(ctx: &Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(event, Event::Key { key: Key::F, pressed: true, modifiers, .. }
+                if modifiers.matches_exact(Modifiers::COMMAND))
+        })
+    })
+}
 
 #[derive(Default)]
 pub(super) struct FindBar {
@@ -105,6 +114,21 @@ impl Tab {
 }
 
 impl Browser {
+    pub(super) fn page_for_find_shortcut(&self, ctx: &Context) -> Option<u64> {
+        let tab = &self.tabs[self.active];
+        let view = tab.view?;
+
+        (self.shown == Some(view)
+            && self.focused
+            && !tab.url.is_empty()
+            && tab.can_find()
+            && !self.focus_address
+            && !self.editing_chrome(ctx)
+            && !self.passwords.has_site_prompt()
+            && ctx.input(|i| i.focused))
+        .then_some(view)
+    }
+
     pub(super) fn editing_chrome(&self, ctx: &Context) -> bool {
         let tab = &self.tabs[self.active];
 

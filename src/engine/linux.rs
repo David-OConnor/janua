@@ -1,5 +1,5 @@
-//! Unix LibIPC frames. File descriptors accompany the first byte of each header.
-//!
+//! Linux-specific functionality. For example: Unix LibIPC frames.
+
 use std::{
     fs::File,
     io::{IoSlice, IoSliceMut, Read, Write},

@@ -7,6 +7,7 @@
     let pending = false;
     let geometry;
     const edited = new WeakSet();
+    const filled = new WeakMap();
     const selector = 'input[type="password" i], input[autocomplete~="username" i]';
     const sizes = new ResizeObserver(schedule);
 
@@ -19,6 +20,10 @@
 
     function token(input) {
         return input.autocomplete.toLowerCase().split(/\s+/).at(-1);
+    }
+
+    function crossOriginSubmit(button) {
+        return button?.hasAttribute("formaction") && new URL(button.formAction).origin !== location.origin;
     }
 
     function fields(input, submitting) {
@@ -109,16 +114,38 @@
         }
     }
 
+    function canAutofill({ form, username, password }) {
+        const field = password || username;
+        if (field.value || edited.has(field) || filled.has(field)) return false;
+        if (form && Array.from(form.elements).some(crossOriginSubmit)) return false;
+        if (!username) return true;
+
+        // A username-first form can add its password field later.
+        return !edited.has(username) && (!username.value || filled.has(username));
+    }
+
+    function selection({ username, password }) {
+        const field = password || username;
+        const id = filled.get(field);
+        if (!field.value || username && filled.get(username) !== id) return;
+
+        return id;
+    }
+
     function refresh(reopen = false) {
         if (!innerWidth || !innerHeight) return;
+        if (document.hidden) return cancel();
 
         const pair = discover();
         if (!pair) return cancel();
 
         const rect = bounds(pair);
+        const autofill = canAutofill(pair);
+        const id = selection(pair);
         const same = target && target.password === pair.password && target.username === pair.username
             && target.form === pair.form;
-        if (same && !reopen && rect.every((n, i) => n === geometry[i])) return;
+        if (same && !reopen && target.filled === id && target.autofill === autofill
+            && rect.every((n, i) => n === geometry[i])) return;
 
         if (!same) {
             sizes.disconnect();
@@ -128,9 +155,10 @@
         }
 
         if (!same || reopen) ++serial;
-        target = { ...pair, serial };
+        target = { ...pair, serial, autofill, filled: id };
         geometry = rect;
-        connect().postMessage({ kind: "offer", serial, usernameOnly: !pair.password, bounds: rect });
+        connect().postMessage({ kind: "offer", serial, usernameOnly: !pair.password,
+            passwordOnly: !pair.username, bounds: rect, autofill, filled: id });
     }
 
     function schedule() {
@@ -159,30 +187,61 @@
 
         const valid = () => {
             const current = fields(pair.input, false);
+
             return target === pair && current && current.form === pair.form && current.password === pair.password
                 && current.username === pair.username;
         };
-        if (!valid()) return schedule();
 
-        if (pair.username) {
-            edited.add(pair.username);
+        if (!valid()) return schedule();
+        if (message.automatic) {
+            if (!canAutofill(pair)) return schedule();
+            if (pair.username?.value && pair.username.value !== message.username) return;
+        }
+
+        if (pair.username && pair.username.value !== message.username) {
             setValue(pair.username, message.username);
+            if (!valid() || pair.username.value !== message.username) return schedule();
         }
-        if (pair.password && message.password != null && valid()) {
-            edited.delete(pair.password);
+
+        if (pair.password) {
+            if (message.password == null || message.automatic && pair.password.value) return schedule();
+
             setValue(pair.password, message.password);
+            if (!valid() || pair.password.value !== message.password) return schedule();
+            if (pair.username && pair.username.value !== message.username) return schedule();
         }
+
+        for (const field of [pair.username, pair.password]) {
+            if (!field) continue;
+
+            edited.delete(field);
+            filled.set(field, message.id);
+        }
+
+        refresh();
     }
 
     function submit(input, button) {
         const pair = fields(input, true);
-        if (!pair || !edited.has(pair.password || pair.username)) return;
-        if (button?.hasAttribute("formaction") && new URL(button.formAction).origin !== location.origin) return;
+        if (!pair) return;
+        if (crossOriginSubmit(button)) return;
+
+        const id = selection(pair);
+        if (id == null && !edited.has(pair.password || pair.username)) return;
 
         const username = pair.username?.value || "";
         if (username.length > 1024) return;
         if (!pair.password) {
             connect().postMessage({ kind: "username", username });
+
+            return;
+        }
+
+        if (id != null) {
+            if (target?.password === pair.password) {
+                connect().postMessage({ kind: "used", serial: target.serial });
+            }
+
             return;
         }
 
@@ -193,14 +252,17 @@
     }
 
     document.addEventListener("focusin", focus, true);
+    document.addEventListener("reset", schedule, true);
     document.addEventListener("input", event => {
+        const field = event.target;
+        if (!(field instanceof HTMLInputElement)) return;
+
+        if (filled.delete(field)) schedule();
         if (!event.isTrusted) return;
 
-        if (event.target instanceof HTMLInputElement &&
-            (event.target.type === "password" || token(event.target) === "username")) {
-            edited.add(event.target);
-            connect();
-        }
+        edited.add(field);
+        if (field === target?.username || field === target?.password) schedule();
+        if (field.type === "password" || token(field) === "username") connect();
     }, true);
     document.addEventListener("submit", event => {
         if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
@@ -233,7 +295,7 @@
         }
     }).observe(document, {
         childList: true, subtree: true, attributes: true,
-        attributeFilter: ["type", "autocomplete", "hidden", "style", "class", "action", "disabled", "readonly"]
+        attributeFilter: ["type", "autocomplete", "hidden", "style", "class", "action", "formaction", "disabled", "readonly"]
     });
     function reposition() {
         if (target) schedule();

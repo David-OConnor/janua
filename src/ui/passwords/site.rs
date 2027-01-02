@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use eframe::egui::{
-    self, Align2, Area, Frame, Id, Key, Order, Pos2, Rect, RichText, ScrollArea, Ui, Vec2, pos2,
-    vec2,
+    self, Align2, Area, Color32, Frame, Id, Key, Order, Pos2, Rect, RichText, ScrollArea, Ui, Vec2,
+    pos2, vec2,
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -12,19 +12,21 @@ use super::{Icon, Manager, PasswordUi, button, field, icons, primary};
 use crate::{
     engine::{
         Engine,
-        logins::{Fill, Form, FormAction},
+        logins::{Fill, Form, FormAction, Offer},
     },
-    passwords::Entry,
-    ui::{Tab, theme::palette},
+    passwords::{Entry, Login},
+    ui::{
+        Tab,
+        theme::{PRIMARY, palette},
+    },
 };
 
 const LIFETIME: Duration = Duration::from_secs(90);
 
-// Per-tab location only. Submitted credentials stay in the active prompt.
+// Submitted credentials stay in the active prompt.
 pub(in crate::ui) struct LoginForm {
     origin: String,
-    request: u64,
-    username_only: bool,
+    offer: Offer,
     bounds: [f32; 4],
     dismissed: bool,
 }
@@ -126,7 +128,7 @@ impl PasswordUi {
 
     pub(in crate::ui) fn close_site(&mut self, tab: &mut Tab) {
         if let Some(prompt) = &self.prompt
-            && matches!(prompt.form.action, FormAction::Offer { .. })
+            && matches!(prompt.form.action, FormAction::Offer(_))
             && let Some(login) = &mut tab.login
         {
             login.dismissed = true;
@@ -138,28 +140,49 @@ impl PasswordUi {
     pub(in crate::ui) fn site_event(&mut self, form: Form, tab: &mut Tab, active: bool) {
         match form.action {
             FormAction::Cancel { request } => {
-                if tab.login.as_ref().is_some_and(|f| f.request == request) {
+                if tab
+                    .login
+                    .as_ref()
+                    .is_some_and(|f| f.offer.request == request)
+                {
                     tab.login = None;
                 }
             }
-            FormAction::Offer {
-                request,
-                username_only,
-            } => {
+            FormAction::Offer(offer) => {
                 if let Some(login) = &mut tab.login
-                    && login.request == request
+                    && login.offer.request == offer.request
                 {
                     login.bounds = form.bounds;
+                    login.offer = offer;
+
                     return;
                 }
 
                 tab.login = Some(LoginForm {
                     origin: form.origin,
-                    request,
-                    username_only,
+                    offer,
                     bounds: form.bounds,
                     dismissed: false,
                 });
+            }
+            FormAction::Used { request } => {
+                let (Some(login), Some(manager)) = (&tab.login, &mut self.manager) else {
+                    return;
+                };
+
+                if !active
+                    || login.offer.request != request
+                    || login.origin != form.origin
+                    || !matches_site(&tab.url, &form.origin)
+                {
+                    return;
+                }
+
+                if let Some(id) = login.offer.filled
+                    && let Err(err) = manager.mark_used(id)
+                {
+                    manager.error = Some(err.to_string());
+                }
             }
             FormAction::Submit {
                 ref username,
@@ -182,15 +205,18 @@ impl PasswordUi {
 
     fn sync_offer(&mut self, tab: &Tab) {
         if let Some(prompt) = &mut self.prompt {
-            let FormAction::Offer { request, .. } = prompt.form.action else {
+            let FormAction::Offer(offer) = &mut prompt.form.action else {
                 return;
             };
 
             if let Some(login) = &tab.login
-                && login.request == request
+                && login.offer.request == offer.request
                 && matches_site(&tab.url, &login.origin)
             {
                 prompt.form.bounds = login.bounds;
+                offer.filled = login.offer.filled;
+                offer.autofill = login.offer.autofill && !prompt.checked;
+
                 return;
             }
 
@@ -206,7 +232,8 @@ impl PasswordUi {
 
         if let Some(manager) = &self.manager {
             if !manager.logins.iter().any(|entry| {
-                entry.origin == login.origin && (!login.username_only || !entry.username.is_empty())
+                entry.origin == login.origin
+                    && (!login.offer.username_only || !entry.username.is_empty())
             }) {
                 return;
             }
@@ -218,10 +245,7 @@ impl PasswordUi {
             view,
             origin: login.origin.clone(),
             bounds: login.bounds,
-            action: FormAction::Offer {
-                request: login.request,
-                username_only: login.username_only,
-            },
+            action: FormAction::Offer(login.offer),
         }));
     }
 
@@ -239,7 +263,7 @@ impl PasswordUi {
 
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let timeout = LIFETIME.saturating_sub(prompt.since.elapsed());
-        let choosing = matches!(prompt.form.action, FormAction::Offer { .. });
+        let choosing = matches!(prompt.form.action, FormAction::Offer(_));
         let timed = !choosing || prompt.unlocking;
         if Some(prompt.form.view) != tab.view || (timed && timeout.is_zero()) || escape {
             let capture = escape || prompt.unlocking;
@@ -357,8 +381,7 @@ impl Prompt {
         }
     }
 
-    // Check once on submission or after unlocking. Only a new account can
-    // complete a pending Save without a separate Update confirmation.
+    // Check each offer or submission once the vault is unlocked.
     fn check(&mut self, manager: &mut Manager) -> Result<bool> {
         if self.checked {
             return Ok(false);
@@ -369,7 +392,13 @@ impl Prompt {
         if let FormAction::Submit { username, password } = &self.form.action {
             let origin = &self.form.origin;
             if let Some(id) = account(manager, origin, username) {
-                return Ok(manager.vault.entry(id)?.password == *password);
+                if manager.vault.entry(id)?.password != *password {
+                    return Ok(false);
+                }
+
+                manager.mark_used(id)?;
+
+                return Ok(true);
             }
 
             if approved {
@@ -421,12 +450,9 @@ impl Prompt {
     ) -> Result<bool> {
         let origin = &self.form.origin;
         match &mut self.form.action {
-            FormAction::Offer {
-                request,
-                username_only,
-            } => {
+            FormAction::Offer(offer) => {
                 if let Some(manager) = manager {
-                    return choose(ui, manager, engine, origin, *request, *username_only);
+                    return choose(ui, manager, engine, origin, offer);
                 }
 
                 if primary(ui, "Unlock saved passwords") {
@@ -478,7 +504,7 @@ impl Prompt {
 
                 Ok(no)
             }
-            FormAction::Cancel { .. } => Ok(true),
+            FormAction::Cancel { .. } | FormAction::Used { .. } => Ok(true),
         }
     }
 }
@@ -496,25 +522,32 @@ fn choose(
     manager: &mut Manager,
     engine: &Engine,
     origin: &str,
-    request: u64,
-    username_only: bool,
+    offer: &Offer,
 ) -> Result<bool> {
     let mut logins: Vec<_> = manager
         .logins
         .iter()
-        .filter(|login| login.origin == origin && (!username_only || !login.username.is_empty()))
+        .filter(|login| {
+            login.origin == origin && (!offer.username_only || !login.username.is_empty())
+        })
         .collect();
-    logins.sort_by_key(|login| std::cmp::Reverse(login.last_used));
+    logins.sort_by_key(|login| std::cmp::Reverse((login.last_used, login.id)));
 
-    if logins.is_empty() {
+    let Some(first) = logins.first() else {
         ui.label("No saved logins for this site.");
 
         return Ok(false);
+    };
+
+    if offer.autofill {
+        fill(manager, engine, offer, first, true)?;
     }
 
     ui.colored_label(
         palette(ui).muted,
-        if username_only {
+        if offer.filled.is_some() {
+            "Using saved login"
+        } else if offer.username_only {
             "Choose a username"
         } else {
             "Choose a login"
@@ -526,39 +559,53 @@ fn choose(
         } else {
             &login.username
         };
-        if !ui
-            .add_sized([ui.available_width(), 32.], egui::Button::new(name))
-            .clicked()
-        {
-            continue;
-        }
-
-        let password = if username_only {
-            None
+        let button = if offer.filled == Some(login.id) {
+            egui::Button::new(RichText::new(name).strong().color(Color32::WHITE)).fill(PRIMARY)
         } else {
-            let entry = manager.vault.entry(login.id)?;
-            ensure!(
-                entry.origin == origin && entry.username == login.username,
-                "This login changed."
-            );
-
-            Some(entry.password)
+            egui::Button::new(name)
         };
+        if ui.add_sized([ui.available_width(), 32.], button).clicked() {
+            fill(manager, engine, offer, login, false)?;
+            manager.mark_used(login.id)?;
 
-        ensure!(
-            engine.fill(Fill {
-                request,
-                username: login.username.clone(),
-                password,
-            }),
-            "Could not fill the login."
-        );
-        manager.mark_used(login.id)?;
-
-        return Ok(false);
+            return Ok(false);
+        }
     }
 
     Ok(false)
+}
+
+fn fill(
+    manager: &Manager,
+    engine: &Engine,
+    offer: &Offer,
+    login: &Login,
+    automatic: bool,
+) -> Result<()> {
+    let password = if offer.username_only {
+        None
+    } else {
+        let entry = manager.vault.entry(login.id)?;
+        ensure!(
+            entry.origin == login.origin && entry.username == login.username,
+            "This login changed."
+        );
+
+        Some(entry.password)
+    };
+
+    ensure!(
+        engine.fill(Fill {
+            request: offer.request,
+            id: login.id,
+            automatic,
+            username: login.username.clone(),
+            password,
+        }),
+        "Could not fill the login."
+    );
+
+    Ok(())
 }
 
 fn save(
@@ -585,6 +632,7 @@ fn save(
     };
     entry.password = password.clone();
     let saved = manager.vault.save(id, &entry)?;
+    manager.vault.mark_used(saved)?;
     manager.refresh_site_login(saved)?;
 
     Ok(())

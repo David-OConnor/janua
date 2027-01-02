@@ -77,6 +77,7 @@ pub enum Event {
     Title(u64, String),
     Url(u64, String),
     Loading(u64, bool),
+    UnhandledFind(u64),
     Find(u64, u64, Option<u64>),
     SelectedText(u64, String),
     State {
@@ -360,15 +361,16 @@ fn connect(
     loop {
         let packet = reader.recv().context("Ladybird disconnected");
         if let Ok(packet) = &packet {
-            // Ignore input acknowledgements and ongoing accessibility updates.
             let mut r = Reader(&packet.bytes);
             if r.u32()? == CLIENT {
-                let id = r.u32()?;
-                if (client::FINISH_HANDLING_KEY_EVENT..=client::RELEASE_INPUT).contains(&id)
-                    || (client::ACCESSIBILITY_TREE_CHANGED..=client::ACCESSIBILITY_FOCUS_CHANGED)
-                        .contains(&id)
-                {
-                    continue;
+                match r.u32()? {
+                    // Ladybird only returns unhandled keys. Only Find needs a UI action.
+                    client::FINISH_HANDLING_KEY_EVENT if input::is_find_key_down(r)? => {}
+                    client::FINISH_HANDLING_KEY_EVENT..=client::RELEASE_INPUT
+                    | client::ACCESSIBILITY_TREE_CHANGED..=client::ACCESSIBILITY_FOCUS_CHANGED => {
+                        continue;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1046,6 +1048,7 @@ impl Engine {
 
                 return Ok(None);
             }
+            client::FINISH_HANDLING_KEY_EVENT => Event::UnhandledFind(view),
             client::STATE_CHANGED => view_state(view, &mut r, self.surfaces.get_mut(&view))?,
             client::ACTIVATE_TAB | client::ACTIVATE_TAB_AND_WINDOW => Event::Activate(view),
             client::CLOSE => Event::Close(view),

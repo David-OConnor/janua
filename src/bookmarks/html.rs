@@ -1,6 +1,6 @@
-/// State and logic for managing bookmarks of websites. This is relatively
-/// standard, representing a bookmark system which has been prevalent in web browsers
-/// for decades.
+//! For importing and exporting bookmarks as HTML; uses the same (standardized?) format used by Firefox,
+//! and likely others.
+
 use std::{cell::RefCell, fmt::Write};
 
 use anyhow::{Result, ensure};
