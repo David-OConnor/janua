@@ -115,6 +115,11 @@ fn horizontal_strip(
     width: f32,
     draw: impl FnOnce(&mut Ui, Range<usize>, f32, Rect) -> Option<Rect>,
 ) {
+    // Windows can restore a minimized window before enforcing its minimum size.
+    if rect.width() <= 0. {
+        return;
+    }
+
     let count = range.len() as f32;
     let overflow = count > 1. && (width + TAB_SPACING) * count - TAB_SPACING > rect.width();
     let inset = if overflow {
