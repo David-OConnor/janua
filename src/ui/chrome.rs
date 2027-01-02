@@ -453,7 +453,8 @@ impl Browser {
             return;
         }
 
-        let blocked = self.blocked(ctx);
+        let chrome_blocked = self.blocked_by_chrome(ctx);
+        let blocked = chrome_blocked || self.dropdown.is_open();
         let keyboard = !blocked
             && !ctx.egui_wants_keyboard_input()
             && !self.extensions.sidebar_keyboard()
@@ -508,13 +509,15 @@ impl Browser {
             self.viewport = (size, scale);
         }
 
-        // An input's context menu takes keystrokes without blurring the field.
+        // Keep the field focused while its menu takes input.
+        let selecting = self.dropdown.for_view(view);
         let edit_menu = self
             .extensions
             .menu
             .as_ref()
             .is_some_and(|menu| menu.data.view == view && menu.data.editable);
-        let focused = keyboard || (edit_menu && self.focused && ctx.input(|i| i.focused));
+        let focused =
+            keyboard || ((edit_menu && self.focused || selecting) && ctx.input(|i| i.focused));
         if changed || focused != self.focused {
             self.focused = focused;
             engine.focus(view, focused);
@@ -557,7 +560,9 @@ impl Browser {
             });
         }
 
-        if !blocked && ui.rect_contains_pointer(rect) {
+        if selecting && !chrome_blocked {
+            self.dropdown.show(ui, engine, view, rect);
+        } else if !blocked && ui.rect_contains_pointer(rect) {
             ctx.output_mut(|output| {
                 if output.cursor_icon == egui::CursorIcon::Default {
                     output.cursor_icon = tab.cursor;

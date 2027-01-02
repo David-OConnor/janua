@@ -1,10 +1,7 @@
-use eframe::egui::{Button, Context, Id, Popup, PopupKind, Ui};
+use eframe::egui::{Button, Context, Ui};
 
 use super::{Browser, Page, SettingsText, heading, section, setting, switch};
-use crate::{
-    engine::{CLEAR_DATA, PrivacySettings},
-    ui::menu::menu_style,
-};
+use crate::engine::{CLEAR_DATA, PrivacySettings};
 
 const CLEAR: &str = "Clear browsing data";
 const GPC: &str = "Global Privacy Control";
@@ -18,43 +15,6 @@ impl Browser {
         self.settings.page = Page::Privacy;
         if self.tabs[self.active].is_local_settings() {
             self.open(ctx, self.active, CLEAR_DATA.into(), None);
-        }
-    }
-
-    pub(in crate::ui) fn time_range_menu(&mut self, ui: &mut Ui) {
-        let Some(menu) = &self.settings.time_range else {
-            return;
-        };
-
-        let mut open = self.tabs[self.active].view == Some(menu.view);
-        let mut selected = None;
-        let anchor = (menu.rect / ui.ctx().pixels_per_point())
-            .translate(ui.available_rect_before_wrap().min.to_vec2());
-        Popup::new(
-            Id::unique("time_range"),
-            ui.ctx().clone(),
-            anchor,
-            ui.layer_id(),
-        )
-        .kind(PopupKind::Menu)
-        .style(menu_style)
-        .open_bool(&mut open)
-        .show(|ui| {
-            ui.set_width(anchor.width().max(110.));
-            for (id, label, current) in &menu.options {
-                if ui.selectable_label(*current, label).clicked() {
-                    selected = Some(*id);
-                    ui.close();
-                }
-            }
-        });
-
-        if !open {
-            self.engine
-                .as_ref()
-                .unwrap()
-                .choose_time_range(menu, selected);
-            self.settings.time_range = None;
         }
     }
 

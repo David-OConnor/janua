@@ -11,6 +11,7 @@ use crate::{
     ui::{
         Browser,
         chrome::{caption, page_tooltip},
+        dropdown::Dropdown,
         icons::{self, Icon},
         theme::palette,
     },
@@ -51,6 +52,7 @@ impl Panel {
         &mut self,
         ui: &Ui,
         engine: &mut Engine,
+        dropdown: &mut Dropdown,
         rect: Rect,
         forward: bool,
         keyboard: bool,
@@ -58,10 +60,18 @@ impl Panel {
         let ctx = ui.ctx();
         let scale = ctx.pixels_per_point();
         self.resize(engine, rect.size(), scale);
-        if keyboard != self.focused {
-            self.focused = keyboard;
-            engine.focus(self.view, keyboard);
+
+        let selecting = dropdown.for_view(self.view);
+        let focused = if selecting {
+            ui.input(|i| i.focused)
+        } else {
+            keyboard
+        };
+        if focused != self.focused {
+            self.focused = focused;
+            engine.focus(self.view, focused);
         }
+
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0, Color32::WHITE);
         if let Some(texture) = engine.texture(self.view, ctx) {
@@ -75,12 +85,20 @@ impl Panel {
 
         if ctx.current_pass_index() == 0 {
             ctx.input(|i| {
-                self.input
-                    .forward(engine, self.view, rect, i, forward, keyboard)
+                self.input.forward(
+                    engine,
+                    self.view,
+                    rect,
+                    i,
+                    forward && !selecting,
+                    keyboard && !selecting,
+                )
             });
         }
 
-        if forward && ui.rect_contains_pointer(rect) {
+        if selecting {
+            dropdown.show(ui, engine, self.view, rect);
+        } else if forward && ui.rect_contains_pointer(rect) {
             ctx.set_cursor_icon(self.cursor);
             page_tooltip(ui, &self.tooltip);
         }
@@ -188,6 +206,7 @@ impl Browser {
             panel.page(
                 ui,
                 self.engine.as_mut().unwrap(),
+                &mut self.dropdown,
                 rect,
                 interactive,
                 keyboard,
@@ -274,7 +293,14 @@ impl Browser {
         }
 
         let keyboard = ext.sidebar_keyboard && page_keys && !blocked && ui.input(|i| i.focused);
-        panel.page(ui, engine, page, forward && !blocked, keyboard);
+        panel.page(
+            ui,
+            engine,
+            &mut self.dropdown,
+            page,
+            forward && !blocked,
+            keyboard,
+        );
         ui.painter()
             .vline(area.left(), area.y_range(), (1., palette(ui).line));
     }
@@ -287,7 +313,10 @@ impl Browser {
 
         let ctx = ui.ctx();
         let engine = self.engine.as_mut().unwrap();
-        let interactive = ext.prompts.is_empty() && !ext.choose_file && ext.menu.is_none();
+        let interactive = ext.prompts.is_empty()
+            && !ext.choose_file
+            && ext.menu.is_none()
+            && !self.dropdown.is_open();
         if Some(popup.owner) != self.tabs[self.active].view
             || interactive
                 && ctx.input(|i| {
@@ -352,6 +381,7 @@ impl Browser {
                 popup.panel.page(
                     ui,
                     engine,
+                    &mut self.dropdown,
                     page,
                     input,
                     input && page_keys && !ctx.egui_wants_keyboard_input(),

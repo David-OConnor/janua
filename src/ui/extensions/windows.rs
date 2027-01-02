@@ -9,6 +9,7 @@ use crate::{
     ui::{
         Browser,
         chrome::caption,
+        dropdown::Dropdown,
         icons::{self, Icon},
         permissions::Permissions,
         theme::palette,
@@ -61,7 +62,13 @@ impl PopupWindow {
         engine.close(self.panel.view);
     }
 
-    fn show(&mut self, ui: &Ui, engine: &mut Engine, menu: Option<&mut OpenMenu>) -> bool {
+    fn show(
+        &mut self,
+        ui: &Ui,
+        engine: &mut Engine,
+        menu: Option<&mut OpenMenu>,
+        dropdown: &mut Dropdown,
+    ) -> bool {
         if ui.input(|i| i.viewport().close_requested())
             || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W))
         {
@@ -134,6 +141,7 @@ impl PopupWindow {
         self.panel.page(
             ui,
             engine,
+            dropdown,
             page,
             menu.is_none() && !blocked,
             focused && !blocked,
@@ -205,7 +213,7 @@ impl Browser {
                     .as_mut()
                     .filter(|m| m.data.view == window.panel.view);
 
-                window.show(ui, engine, menu)
+                window.show(ui, engine, menu, &mut self.dropdown)
             });
             if !open {
                 window.close(engine);

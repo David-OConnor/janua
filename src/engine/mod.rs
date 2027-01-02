@@ -4,6 +4,7 @@
 mod clipboard;
 mod downloads;
 mod drag;
+mod dropdown;
 pub mod extensions;
 mod history;
 mod input;
@@ -38,13 +39,14 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 pub use clipboard::PasteMode;
 pub use downloads::{Download, DownloadStatus};
+pub use dropdown::{SelectItem, SelectMenu};
 use eframe::egui::{self, CursorIcon};
 use extensions::menus::{ContextMenu, Menu};
 pub use history::HistoryQuery;
 pub use input::Input;
 pub use memory::Discarded;
 use messages::{client, server};
-pub use settings::{CLEAR_DATA, PrivacySettings, TimeRangeMenu};
+pub use settings::{CLEAR_DATA, PrivacySettings};
 use surface::Surface;
 pub use uploads::FilePicker;
 use wire::{CLIENT, Packet, Reader, SERVER, Wire, header};
@@ -106,7 +108,7 @@ pub enum Event {
     DownloadStarted,
     DownloadPath(u64, PathBuf),
     FilePicker(u64, FilePicker),
-    TimeRange(TimeRangeMenu),
+    Dropdown(SelectMenu),
     Hover(u64, String),
     Tooltip(u64, String),
     Favicon(u64, Option<egui::ColorImage>),
@@ -229,7 +231,6 @@ pub struct Engine {
     interface_dark: bool,
     system_dark: bool,
     website_theme: egui::ThemePreference,
-    data_dialog: Option<u64>,
     history_pages: HashSet<u64>,
     downloads: Vec<Download>,
     pending_xpi: Option<tempfile::TempPath>,
@@ -462,7 +463,6 @@ impl Engine {
             interface_dark,
             system_dark,
             website_theme: egui::ThemePreference::System,
-            data_dialog: None,
             history_pages: HashSet::new(),
             downloads: Vec::new(),
             pending_xpi: None,
@@ -567,10 +567,6 @@ impl Engine {
     }
 
     pub fn close(&mut self, view: u64) {
-        if self.data_dialog == Some(view) {
-            self.data_dialog = None;
-        }
-
         self.surfaces.remove(&view);
         self.end_unload(view);
         self.view(server::PREPARE_FOR_IMMEDIATE_CLOSE, view, |_| {});
@@ -823,12 +819,15 @@ impl Engine {
                 };
             }
 
-            if id == client::REQUEST_SELECT_DROPDOWN
-                && let Some(view) = self.data_dialog
-                && r.u64()? == view
-                && let Ok(menu) = TimeRangeMenu::read(request, view, r)
-            {
-                return Ok(Some(Event::TimeRange(menu)));
+            if id == client::REQUEST_SELECT_DROPDOWN {
+                return match SelectMenu::read(request, r) {
+                    Ok(menu) => Ok(Some(Event::Dropdown(menu))),
+                    Err(_) => {
+                        self.answer_dropdown(request, None);
+
+                        Ok(None)
+                    }
+                };
             }
 
             // Deny unsupported prompts. Abandon any other request per LibIPC.
@@ -841,8 +840,7 @@ impl Engine {
                 | client::REQUEST_CONFIRM
                 | client::REQUEST_PROMPT
                 | client::REQUEST_DISPLAY_CAPTURE_CHOICE
-                | client::REQUEST_PASTE_CONFIRMATION
-                | client::REQUEST_SELECT_DROPDOWN => Some(&[0]),
+                | client::REQUEST_PASTE_CONFIRMATION => Some(&[0]),
                 client::REQUEST_ALERT => Some(&[]),
                 client::APP_READ_CLIPBOARD_TEXT => Some(&[1, 0, 0, 0, 0]), // No ambient clipboard reads
                 client::REQUEST_AUTHENTICATION => Some(&[0, 1, 0, 0, 0, 0]),
@@ -1091,14 +1089,7 @@ impl Engine {
             client::ENTER_TOOLTIP_AREA => Event::Tooltip(view, r.text()?),
             client::LEAVE_TOOLTIP_AREA => Event::Tooltip(view, String::new()),
             client::TITLE_CHANGE => Event::Title(view, r.utf16()?),
-            client::URL_CHANGE => {
-                let url = r.text()?;
-                if url == CLEAR_DATA {
-                    self.data_dialog = Some(view);
-                }
-
-                Event::Url(view, url)
-            }
+            client::URL_CHANGE => Event::Url(view, r.text()?),
             client::LOADING_STATE_CHANGE => Event::Loading(view, r.u8()? != 0),
             client::FIND_IN_PAGE => {
                 let index = r.u64()?;

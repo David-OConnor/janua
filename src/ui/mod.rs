@@ -16,6 +16,7 @@ mod autocomplete;
 mod bookmarks;
 mod chrome;
 mod downloads;
+mod dropdown;
 mod extensions;
 mod find;
 mod history;
@@ -159,6 +160,7 @@ pub struct Browser {
     viewport: ([u32; 2], f32),
     focused: bool,
     input: Input,
+    dropdown: dropdown::Dropdown,
     address: String,
     suggestions: autocomplete::Suggestions,
     history: History,
@@ -225,6 +227,7 @@ impl Browser {
             viewport: ([0; 2], 0.),
             focused: false,
             input: Input::default(),
+            dropdown: Default::default(),
             address: String::new(),
             suggestions: Default::default(),
             focus_address: true,
@@ -814,8 +817,6 @@ impl Browser {
                 let tab = &mut self.tabs[i];
                 if let Some(discarded) = tab.discarded.take() {
                     engine.restore(view, discarded);
-                } else if tab.url == CLEAR_DATA {
-                    engine.open_data_dialog(view);
                 } else if !tab.url.is_empty() {
                     engine.load(view, &tab.url, tab.navigation.take().as_deref());
                 }
@@ -858,6 +859,7 @@ impl Browser {
                 }
             }
             Event::Cancel(request) => {
+                self.dropdown.cancel(request);
                 for tab in &mut self.tabs {
                     tab.permissions.cancel(request);
                 }
@@ -1055,18 +1057,12 @@ impl Browser {
                 self.closed.retain(|tab| tab.closed_at < since);
                 self.refresh_history(None);
             }
-            Event::TimeRange(menu) => {
-                let tab = &self.tabs[self.active];
-                if tab.url == CLEAR_DATA
-                    && tab.view == Some(menu.view)
-                    && self.settings.time_range.is_none()
-                {
-                    self.settings.time_range = Some(menu);
-                } else {
-                    self.engine.as_ref().unwrap().choose_time_range(&menu, None);
-                }
-            }
+            Event::Dropdown(menu) => self.dropdown.open(self.engine.as_ref().unwrap(), menu),
             Event::Loading(view, loading) => {
+                if loading && self.dropdown.for_view(view) {
+                    self.dropdown.dismiss(self.engine.as_ref().unwrap());
+                }
+
                 if let Some(i) = self.by_view(view) {
                     if loading && i == self.active {
                         self.exit_fullscreen(ctx, None);
@@ -1163,17 +1159,21 @@ impl Browser {
         self.bookmark_ui.browser_dialog()
             || self.closed_tabs_menu.is_some()
             || self.extensions.blocked()
-            || self.settings.time_range.is_some()
     }
 
-    fn blocked(&self, ctx: &Context) -> bool {
+    fn blocked_by_chrome(&self, ctx: &Context) -> bool {
         self.tabs[self.active].permissions.pending()
             || self.dialog_open()
             || Popup::is_any_open(ctx)
     }
 
+    fn blocked(&self, ctx: &Context) -> bool {
+        self.dropdown.is_open() || self.blocked_by_chrome(ctx)
+    }
+
     fn shortcuts(&mut self, ctx: &Context) {
         if self.fullscreen.is_some()
+            && !self.dropdown.is_open()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.exit_fullscreen(ctx, None);
@@ -1336,7 +1336,7 @@ impl eframe::App for Browser {
                     self.error = Some(format!("{err:#}"));
                     self.passwords.dismiss_site();
                     self.engine = None;
-                    self.settings.time_range = None;
+                    self.dropdown = Default::default();
                     self.extensions = Default::default();
                     self.shown = None;
                     for tab in &mut self.tabs {
@@ -1380,10 +1380,8 @@ impl eframe::App for Browser {
 
         let tab = &self.tabs[self.active];
         let web_page = tab.view.is_some() && !tab.url.is_empty() && !tab.crashed;
-        if web_page
-            && !blocked
+        if (self.dropdown.is_open() || (web_page && !blocked && !ctx.egui_wants_keyboard_input()))
             && ctx.input(|i| i.key_pressed(Key::Tab))
-            && !ctx.egui_wants_keyboard_input()
         {
             // Cancel egui's queued focus move without consuming Ladybird's Tab or Shift+Tab.
             ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
@@ -1445,9 +1443,12 @@ impl eframe::App for Browser {
         }
         self.extension_popup(ui, page_keys);
         self.extension_windows(&ctx);
+        if let Some(engine) = &self.engine {
+            self.dropdown.finish(engine);
+        }
+
         self.extension_context_menu(ui, page);
         self.recently_closed_menu(ui);
-        self.time_range_menu(ui);
         self.bookmark_dialogs(ui);
         self.bookmark_file_dialog(frame);
         self.passwords.file_dialog(frame);
@@ -1455,6 +1456,7 @@ impl eframe::App for Browser {
 
         if let Some(engine) = &self.engine
             && !self.dialog_open()
+            && !self.dropdown.is_open()
         {
             let tab = &mut self.tabs[self.active];
             tab.permissions.show(&ctx, engine, &tab.url);

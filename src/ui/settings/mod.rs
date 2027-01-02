@@ -19,7 +19,7 @@ use super::{
     Browser,
     icons::{self, Icon},
 };
-use crate::{engine::TimeRangeMenu, navigation::SearchEngine, ui::theme::palette};
+use crate::{navigation::SearchEngine, ui::theme::palette};
 
 const UNLOAD: &str = "Unload tabs you haven’t looked at";
 const SPARE: &str = "Keep a process ready for new tabs";
@@ -68,7 +68,6 @@ impl Page {
 #[derive(Default)]
 pub(super) struct SettingsUi {
     pub(super) query: String,
-    pub(super) time_range: Option<TimeRangeMenu>,
     page: Page,
     find_scope: Option<egui::Id>,
     new_tab_url: Option<String>,

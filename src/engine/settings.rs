@@ -1,11 +1,11 @@
-use anyhow::{Result, ensure};
-use eframe::egui::{Context, Rect, Theme, ThemePreference, pos2, vec2};
+use anyhow::Result;
+use eframe::egui::{Context, Theme, ThemePreference};
 use serde::{Deserialize, Serialize};
 
 use super::{
     Engine, Outgoing,
-    messages::{client, server},
-    wire::{self, CLIENT, Reader, SERVER, Wire, header},
+    messages::server,
+    wire::{self, Reader, SERVER, Wire, header},
 };
 use crate::profile::Preferences;
 
@@ -44,39 +44,6 @@ pub struct Services {
     pub content_blocker_subscription_updates: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_checks: Option<bool>,
-}
-
-pub struct TimeRangeMenu {
-    request: u64,
-    pub view: u64,
-    pub rect: Rect,
-    pub options: Vec<(u32, String, bool)>,
-}
-
-impl TimeRangeMenu {
-    pub(super) fn read(request: u64, view: u64, mut r: Reader<'_>) -> Result<Self> {
-        let min = pos2(r.u32()? as i32 as f32, r.u32()? as i32 as f32);
-        let size = vec2(r.u32()? as f32, r.u32()? as f32);
-        r.take(4)?; // Font size
-
-        let mut options = Vec::new();
-        for _ in 0..r.u32()? {
-            ensure!(r.u8()? == 0, "Expected a select option");
-            let id = r.u32()?;
-            let label = r.utf16()?;
-            r.utf16()?; // Value
-            let selected = r.u8()? != 0;
-            ensure!(r.u8()? == 0, "Disabled time range");
-            options.push((id, label, selected));
-        }
-
-        Ok(Self {
-            request,
-            view,
-            rect: Rect::from_min_size(min, size),
-            options,
-        })
-    }
 }
 
 impl Engine {
@@ -177,19 +144,5 @@ impl Engine {
         if let Some(settings) = &mut self.settings {
             settings.config.allow_unsigned = allow;
         }
-    }
-
-    pub fn open_data_dialog(&mut self, view: u64) {
-        self.data_dialog = Some(view);
-        self.load(view, CLEAR_DATA, None);
-    }
-
-    pub fn choose_time_range(&self, menu: &TimeRangeMenu, choice: Option<u32>) {
-        let mut reply = header(CLIENT, client::REQUEST_SELECT_DROPDOWN + 1, menu.request);
-        reply.put(choice.is_some());
-        if let Some(id) = choice {
-            reply.put(id);
-        }
-        self.send(reply);
     }
 }

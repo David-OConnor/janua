@@ -26,7 +26,7 @@ impl Browser {
             && !self.editing_chrome(ctx)
             && !self.suggestions.is_open()
             && !self.passwords.has_site_prompt()
-            && !self.blocked(ctx)
+            && !self.blocked_by_chrome(ctx)
             && !ctx.input(|i| i.viewport().close_requested())
     }
 
@@ -37,6 +37,7 @@ impl Browser {
         view: u64,
     ) {
         if !self.fullscreen_allowed(ctx, view)
+            || self.dropdown.is_open()
             || self.shown != Some(view)
             || !self.focused
             || !ctx.input(|i| i.focused)
